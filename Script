@@ -1725,20 +1725,33 @@ end
 
 menuButton("Tools", 10, 80, false)
 menuButton("Insert", 104, 80, false)
-local fullscreenButton = menuButton("x Fullscreen", 196, 90, true)
+local fullscreenButton = menuButton("Fullscreen", 196, 90, true)
 menuButton("Help...", 290, 80, true)
 local exitButton = menuButton("Exit", 394, 60, true)
 
+local function isPlayerFullscreen()
+	local okSettings, inFs = pcall(function()
+		return UserSettings():GetService("UserGameSettings"):InFullScreen()
+	end)
+	if okSettings and type(inFs) == "boolean" then
+		return inFs
+	end
+	local cam = workspace.CurrentCamera
+	if cam then
+		return cam.ViewportSize.Y >= 700
+	end
+	return false
+end
+
+local function refreshFullscreenLabel()
+	fullscreenButton.Text = isPlayerFullscreen() and "x Fullscreen" or "Fullscreen"
+end
+
 fullscreenButton.Activated:Connect(function()
-	local wasOn = fullscreenButton.Text == "x Fullscreen"
-	fullscreenButton.Text = wasOn and "Fullscreen" or "x Fullscreen"
-	-- only some executors are allowed to change the window itself
-	pcall(function() game:GetService("GuiService"):ToggleFullscreen() end)
+	pcall(function() GuiService:ToggleFullscreen() end)
+	task.defer(refreshFullscreenLabel)
 end)
-pcall(function()
-	local inFullscreen = UserSettings():GetService("UserGameSettings"):InFullScreen()
-	fullscreenButton.Text = inFullscreen and "x Fullscreen" or "Fullscreen"
-end)
+refreshFullscreenLabel()
 
 exitButton.Activated:Connect(function()
 	localPlayer:Kick("You have left the game.")
@@ -1843,11 +1856,18 @@ UIS.InputBegan:Connect(function(input, processed)
 	if index then equip(index) end
 end)
 
--- player list (2009L style)
+-- player list (2009L style, compact name spacing, dynamic columns per leaderstat)
+local NAME_COL_WIDTH = 156
+local STAT_COL_WIDTH = 86
+local ROW_HEIGHT = 28
+
 local board = panel({
-	AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -10, 0, 10),
-	Size = UDim2.fromOffset(265, 0), AutomaticSize = Enum.AutomaticSize.Y,
-	BackgroundColor3 = GREY, BackgroundTransparency = 0.45,
+	AnchorPoint = Vector2.new(1, 0),
+	Position = UDim2.new(1, -10, 0, 10),
+	Size = UDim2.fromOffset(NAME_COL_WIDTH + 12, 0),
+	AutomaticSize = Enum.AutomaticSize.Y,
+	BackgroundColor3 = GREY,
+	BackgroundTransparency = 0.45,
 })
 new("UIListLayout", board, {
 	SortOrder = Enum.SortOrder.LayoutOrder,
@@ -1860,48 +1880,111 @@ new("UIPadding", board, {
 	PaddingBottom = UDim.new(0, 4),
 })
 
-local function formatLeaderstats(plr)
-	local stats = plr:FindFirstChild("leaderstats")
-	if not stats then return "" end
+local CHAT_NAME_COLORS = {
+	Color3.fromRGB(253, 41, 67),   -- Brick red
+	Color3.fromRGB(1, 162, 255),   -- Bright blue
+	Color3.fromRGB(2, 184, 87),    -- Earth green
+	Color3.fromRGB(180, 128, 255), -- Bright violet
+	Color3.fromRGB(218, 133, 65),  -- Bright orange
+	Color3.fromRGB(245, 205, 48),  -- Bright yellow
+	Color3.fromRGB(232, 186, 200), -- Light reddish violet
+	Color3.fromRGB(215, 197, 154), -- Brick yellow
+}
 
-	local parts = {}
-	for _, stat in ipairs(stats:GetChildren()) do
-		if stat:IsA("ValueBase") then
-			table.insert(parts, stat.Name .. ": " .. tostring(stat.Value))
+local function getNameColorFromUsername(username)
+	local value = 0
+	for i = 1, #username do
+		local cValue = string.byte(username, i)
+		local reverseIndex = #username - i + 1
+		if #username % 2 == 1 then
+			reverseIndex -= 1
+		end
+		if reverseIndex % 4 >= 2 then
+			cValue = -cValue
+		end
+		value += cValue
+	end
+	return CHAT_NAME_COLORS[(value % #CHAT_NAME_COLORS) + 1]
+end
+
+local function collectStatColumns(players)
+	local columns = {}
+	local seen = {}
+	for _, plr in ipairs(players) do
+		local stats = plr:FindFirstChild("leaderstats")
+		if stats then
+			for _, stat in ipairs(stats:GetChildren()) do
+				if stat:IsA("ValueBase") and not seen[stat.Name] then
+					seen[stat.Name] = true
+					table.insert(columns, stat.Name)
+				end
+			end
 		end
 	end
-	return #parts > 0 and ("  " .. table.concat(parts, "  ")) or ""
+	return columns
 end
 
 local function drawBoard()
 	for _, child in ipairs(board:GetChildren()) do
-		if child:IsA("TextLabel") then
+		if child:IsA("Frame") or child:IsA("TextLabel") then
 			child:Destroy()
 		end
 	end
 
-	local function row(value, i, color, isHeader)
-		text("TextLabel", board, {
-			LayoutOrder = i,
-			Size = UDim2.new(1, 0, 0, 28),
-			Text = value,
+	local players = Players:GetPlayers()
+	local statColumns = collectStatColumns(players)
+	local totalWidth = NAME_COL_WIDTH + (#statColumns * STAT_COL_WIDTH) + 12
+	board.Size = UDim2.fromOffset(totalWidth, 0)
+
+	local function makeRow(orderIndex, playerLabel, playerColor, statValues, isHeader)
+		local rowFrame = new("Frame", board, {
+			LayoutOrder = orderIndex,
+			Size = UDim2.fromOffset(NAME_COL_WIDTH + (#statColumns * STAT_COL_WIDTH), ROW_HEIGHT),
+			BackgroundTransparency = 1,
+		})
+
+		text("TextLabel", rowFrame, {
+			Position = UDim2.fromOffset(0, 0),
+			Size = UDim2.fromOffset(NAME_COL_WIDTH, ROW_HEIGHT),
+			Text = playerLabel,
 			TextSize = isHeader and 20 or 19,
 			FontFace = isHeader and BOLD or FONT,
-			TextColor3 = color,
+			TextColor3 = playerColor,
 			TextXAlignment = Enum.TextXAlignment.Left,
 			TextYAlignment = Enum.TextYAlignment.Center,
-			TextTruncate = Enum.TextTruncate.None,
+			TextTruncate = Enum.TextTruncate.AtEnd,
 		})
+
+		for colIdx, colName in ipairs(statColumns) do
+			local xPos = NAME_COL_WIDTH + ((colIdx - 1) * STAT_COL_WIDTH)
+			local cellText = isHeader and colName or tostring(statValues[colName] or "")
+			text("TextLabel", rowFrame, {
+				Position = UDim2.fromOffset(xPos, 0),
+				Size = UDim2.fromOffset(STAT_COL_WIDTH, ROW_HEIGHT),
+				Text = cellText,
+				TextSize = isHeader and 18 or 19,
+				FontFace = isHeader and BOLD or FONT,
+				TextColor3 = isHeader and Color3.fromRGB(235, 235, 235) or Color3.new(1, 1, 1),
+				TextXAlignment = Enum.TextXAlignment.Right,
+				TextYAlignment = Enum.TextYAlignment.Center,
+				TextTruncate = Enum.TextTruncate.AtEnd,
+			})
+		end
 	end
 
-	row("Player List", 0, Color3.new(1, 1, 1), true)
+	makeRow(0, "Player List", Color3.new(1, 1, 1), {}, true)
 
-	for i, plr in ipairs(Players:GetPlayers()) do
-		local line = plr.Name .. formatLeaderstats(plr)
-		local color = (plr == localPlayer)
-			and Color3.fromRGB(40, 145, 40)
-			or Color3.new(1, 1, 1)
-		row(line, i, color, false)
+	for i, plr in ipairs(players) do
+		local values = {}
+		local stats = plr:FindFirstChild("leaderstats")
+		if stats then
+			for _, stat in ipairs(stats:GetChildren()) do
+				if stat:IsA("ValueBase") then
+					values[stat.Name] = stat.Value
+				end
+			end
+		end
+		makeRow(i, plr.Name, getNameColorFromUsername(plr.Name), values, false)
 	end
 end
 
@@ -1966,7 +2049,10 @@ task.spawn(function()
 		fill.Size = UDim2.fromScale(1, ratio)
 		refreshTools()
 		drawTools()
-		if ticks % 10 == 0 then drawBoard() end
+		if ticks % 10 == 0 then
+			drawBoard()
+			refreshFullscreenLabel()
+		end
 		ticks += 1
 		task.wait(0.1)
 	end
@@ -1987,7 +2073,7 @@ RunService.Heartbeat:Connect(function(dt)
 	baseHips[hum] = baseHips[hum] or hum.HipHeight
 
 	local hrpYVel = root.AssemblyLinearVelocity.Y
-	local hipheigh = math.clamp(0 - math.abs(hrpYVel / 20), -1.5, 0)
+	local hipheigh = math.clamp(0 - math.abs(hrpYVel / 35), -1.5, 0)
 
 	-- sink straight away, spring back slowly
 	if hipheigh < offset then
