@@ -18,7 +18,6 @@ warn("RetroDays Launched in " .. (Testing and "Testing Mode" or "Executor Mode")
 -- {{ CONFIG }}
 local OLD_MATERIALS_ONLY = true -- flatten every material to plastic
 local SKY_FACES = { Bk="rbxassetid://17507971139", Dn="rbxassetid://17507972181", Ft="rbxassetid://17507973555", Lf="rbxassetid://17507974218", Rt="rbxassetid://17507974710", Up="rbxassetid://17507975231" }
-
 local FORCEFIELD_FADE = 0.5 -- seconds from one colour to the other
 local HIP_RECOVERY = 8 -- lower is mushier, math.huge uses the raw formula
 
@@ -35,7 +34,35 @@ local OLD_SPAWN = "rbxasset://textures/SpawnLocation.png"
 local SPAWN_2009 = "rbxassetid://121956677467316"
 
 -- {{ Studs and materials }}
+local STUD_MATERIALS = {
+	[Enum.Material.Plastic] = true,
+	[Enum.Material.SmoothPlastic] = true,
+}
+
+local function hasMesh(part)
+	if part:IsA("MeshPart") then
+		return true
+	end
+	if part:FindFirstChildWhichIsA("DataModelMesh") then
+		return true
+	end
+	for _, child in ipairs(part:GetChildren()) do
+		if child:IsA("SpecialMesh") then
+			return true
+		end
+	end
+	return false
+end
+
 local function addStud(part, face, texture, tile)
+	local existing = part:FindFirstChild("Retro" .. face.Name)
+	if existing and existing:IsA("Texture") then
+		existing.Texture = texture
+		existing.StudsPerTileU, existing.StudsPerTileV = tile, tile
+		existing.Transparency = part.Transparency
+		return
+	end
+
 	local t = Instance.new("Texture")
 	t.Name = "Retro" .. face.Name
 	t.Texture = texture
@@ -43,8 +70,11 @@ local function addStud(part, face, texture, tile)
 	t.Face = face
 	t.Transparency = part.Transparency
 	t.Parent = part
+
 	part:GetPropertyChangedSignal("Transparency"):Connect(function()
-		t.Transparency = part.Transparency
+		if t.Parent then
+			t.Transparency = part.Transparency
+		end
 	end)
 end
 
@@ -55,10 +85,12 @@ local FACES = {
 }
 
 local function addStuds(part)
+	if not part or not part:IsA("BasePart") or part:IsA("Terrain") then return end
+	if hasMesh(part) then return end
+	if not STUD_MATERIALS[part.Material] then return end
 	if not part:IsA("Part") and not part:IsA("SpawnLocation") and not part:IsA("Seat")
 		and not part:IsA("VehicleSeat") then return end
 	if part:IsA("Part") and part.Shape ~= Enum.PartType.Block then return end
-	if part:FindFirstChildWhichIsA("DataModelMesh") then return end
 
 	-- respect the builder's surface types if any are set
 	local explicit = false
@@ -81,13 +113,23 @@ end
 
 local function retroObject(obj)
 	if obj:IsA("BasePart") and not obj:IsA("Terrain") then
-		local wasPlastic = obj.Material == Enum.Material.Plastic
+		local initialMat = obj.Material
+		local wasPlastic = initialMat == Enum.Material.Plastic
+		local eligibleForStuds = STUD_MATERIALS[initialMat] == true
+
 		if wasPlastic or OLD_MATERIALS_ONLY then
 			obj.Material = Enum.Material.SmoothPlastic
 		end
-		if wasPlastic then
+
+		if eligibleForStuds then
 			task.defer(addStuds, obj) -- wait for meshes to be parented
 		end
+
+		obj:GetPropertyChangedSignal("Material"):Connect(function()
+			if STUD_MATERIALS[obj.Material] and not hasMesh(obj) then
+				addStuds(obj)
+			end
+		end)
 	elseif obj:IsA("Decal") and obj.Texture == OLD_SPAWN then
 		obj.Texture = SPAWN_2009
 	end
@@ -751,13 +793,13 @@ do
 			pcall(function()
 				if isFirstPerson or main.PartSubjectHack then
 					if GameSettings then GameSettings.RotationType = Enum.RotationType.CameraRelative end
-					UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
+					UIS.MouseBehavior = Enum.MouseBehavior.LockCenter
 				else
 					if GameSettings then GameSettings.RotationType = Enum.RotationType.MovementRelative end
 					if isRightMouseDown or isMiddleMouseDown then
-						UserInputService.MouseBehavior = Enum.MouseBehavior.LockCurrentPosition
+						UIS.MouseBehavior = Enum.MouseBehavior.LockCurrentPosition
 					else
-						UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+						UIS.MouseBehavior = Enum.MouseBehavior.Default
 					end
 				end
 			end)
@@ -1051,7 +1093,7 @@ do
 		local function resetInputStates()
 			isRightMouseDown, isMiddleMouseDown = false, false
 			OnMousePanButtonReleased()
-			if UserInputService.TouchEnabled then
+			if UIS.TouchEnabled then
 				fingerTouches = {}
 				panBeginLook, startPos, lastPos, main.UserPanningTheCamera = nil, nil, nil, false
 				StartingDiff, pinchBeginZoom, NumUnsunkTouches = nil, nil, 0
@@ -1078,7 +1120,7 @@ do
 		end
 
 		local function assignActivateGamepad()
-			local connectedGamepads = UserInputService:GetConnectedGamepads()
+			local connectedGamepads = UIS:GetConnectedGamepads()
 			main.activeGamepad = nil
 			for _, gp in ipairs(connectedGamepads) do
 				if not main.activeGamepad or gp.Value < main.activeGamepad.Value then
@@ -1105,7 +1147,7 @@ do
 			main.RotateInput = ZERO_VECTOR2
 			main.activeGamepad = nil
 
-			InputEvents.InputBegan = UserInputService.InputBegan:Connect(function(input, processed)
+			InputEvents.InputBegan = UIS.InputBegan:Connect(function(input, processed)
 				if input.UserInputType == Enum.UserInputType.Touch then OnTouchBegan(input, processed)
 				elseif input.UserInputType == Enum.UserInputType.MouseButton2 then
 					if not processed then isRightMouseDown = true; OnMousePanButtonPressed(input, processed) end
@@ -1116,14 +1158,14 @@ do
 				end
 			end)
 
-			InputEvents.InputChanged = UserInputService.InputChanged:Connect(function(input, processed)
+			InputEvents.InputChanged = UIS.InputChanged:Connect(function(input, processed)
 				if input.UserInputType == Enum.UserInputType.Touch then OnTouchChanged(input, processed)
 				elseif input.UserInputType == Enum.UserInputType.MouseMovement then OnMouseMoved(input)
 				elseif input.UserInputType == Enum.UserInputType.MouseWheel then OnMouseWheel(input, processed)
 				end
 			end)
 
-			InputEvents.InputEnded = UserInputService.InputEnded:Connect(function(input)
+			InputEvents.InputEnded = UIS.InputEnded:Connect(function(input)
 				if input.UserInputType == Enum.UserInputType.Touch then OnTouchEnded(input)
 				elseif input.UserInputType == Enum.UserInputType.MouseButton2 then isRightMouseDown = false; OnMousePanButtonReleased()
 				elseif input.UserInputType == Enum.UserInputType.MouseButton3 then isMiddleMouseDown = false; OnMousePanButtonReleased()
@@ -1132,10 +1174,10 @@ do
 			end)
 
 			InputEvents.MenuOpened = GuiService.MenuOpened:Connect(resetInputStates)
-			InputEvents.GamepadConnected = UserInputService.GamepadConnected:Connect(function()
+			InputEvents.GamepadConnected = UIS.GamepadConnected:Connect(function()
 				if not main.activeGamepad then assignActivateGamepad() end
 			end)
-			InputEvents.GamepadDisconnected = UserInputService.GamepadDisconnected:Connect(function(gp)
+			InputEvents.GamepadDisconnected = UIS.GamepadDisconnected:Connect(function(gp)
 				if main.activeGamepad == gp then main.activeGamepad = nil; assignActivateGamepad() end
 			end)
 			if passCameraEvent then
@@ -1164,8 +1206,8 @@ do
 			isRightMouseDown, isMiddleMouseDown = false, false
 			fingerTouches, NumUnsunkTouches = {}, 0
 			StartingDiff, pinchBeginZoom = nil, nil
-			if UserInputService.MouseBehavior ~= Enum.MouseBehavior.LockCenter then
-				UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+			if UIS.MouseBehavior ~= Enum.MouseBehavior.LockCenter then
+				UIS.MouseBehavior = Enum.MouseBehavior.Default
 			end
 		end
 
@@ -1801,37 +1843,65 @@ UIS.InputBegan:Connect(function(input, processed)
 	if index then equip(index) end
 end)
 
--- player list
+-- player list (2009L style)
 local board = panel({
 	AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -10, 0, 10),
-	Size = UDim2.fromOffset(210, 0), AutomaticSize = Enum.AutomaticSize.Y,
+	Size = UDim2.fromOffset(265, 0), AutomaticSize = Enum.AutomaticSize.Y,
 	BackgroundColor3 = GREY, BackgroundTransparency = 0.45,
 })
-new("UIListLayout", board, { SortOrder = Enum.SortOrder.LayoutOrder })
+new("UIListLayout", board, {
+	SortOrder = Enum.SortOrder.LayoutOrder,
+	Padding = UDim.new(0, 2),
+})
+new("UIPadding", board, {
+	PaddingLeft = UDim.new(0, 6),
+	PaddingRight = UDim.new(0, 6),
+	PaddingTop = UDim.new(0, 4),
+	PaddingBottom = UDim.new(0, 4),
+})
+
+local function formatLeaderstats(plr)
+	local stats = plr:FindFirstChild("leaderstats")
+	if not stats then return "" end
+
+	local parts = {}
+	for _, stat in ipairs(stats:GetChildren()) do
+		if stat:IsA("ValueBase") then
+			table.insert(parts, stat.Name .. ": " .. tostring(stat.Value))
+		end
+	end
+	return #parts > 0 and ("  " .. table.concat(parts, "  ")) or ""
+end
 
 local function drawBoard()
 	for _, child in ipairs(board:GetChildren()) do
-		if child:IsA("TextLabel") then child:Destroy() end
+		if child:IsA("TextLabel") then
+			child:Destroy()
+		end
 	end
-	local function row(value, i, color)
+
+	local function row(value, i, color, isHeader)
 		text("TextLabel", board, {
-			LayoutOrder = i, Size = UDim2.new(1, 0, 0, 31), Text = value,
-			TextSize = 20, TextColor3 = color, TextXAlignment = Enum.TextXAlignment.Left,
-			TextTruncate = Enum.TextTruncate.AtEnd,
+			LayoutOrder = i,
+			Size = UDim2.new(1, 0, 0, 28),
+			Text = value,
+			TextSize = isHeader and 20 or 19,
+			FontFace = isHeader and BOLD or FONT,
+			TextColor3 = color,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextYAlignment = Enum.TextYAlignment.Center,
+			TextTruncate = Enum.TextTruncate.None,
 		})
 	end
-	row("Player List", 0, Color3.new(1, 1, 1))
+
+	row("Player List", 0, Color3.new(1, 1, 1), true)
+
 	for i, plr in ipairs(Players:GetPlayers()) do
-		local value = plr.Name
-		local stats = plr:FindFirstChild("leaderstats")
-		if stats then
-			for _, stat in ipairs(stats:GetChildren()) do
-				if stat:IsA("ValueBase") then
-					value ..= "  " .. stat.Name .. ": " .. tostring(stat.Value)
-				end
-			end
-		end
-		row(value, i, plr == localPlayer and Color3.fromRGB(40, 127, 40) or Color3.new(1, 1, 1))
+		local line = plr.Name .. formatLeaderstats(plr)
+		local color = (plr == localPlayer)
+			and Color3.fromRGB(40, 145, 40)
+			or Color3.new(1, 1, 1)
+		row(line, i, color, false)
 	end
 end
 
@@ -1871,7 +1941,7 @@ for _, spec in ipairs({
 	{ "+", 25, 0, function() zoom(0.8) end },
 	{ "↓", 0, 25, function() tilt(10) end },
 	{ "−", 25, 25, function() zoom(1.25) end },
-	}) do
+}) do
 	local button = text("TextButton", pad, {
 		Position = UDim2.fromOffset(spec[2], spec[3]), Size = UDim2.fromOffset(23, 23),
 		Text = spec[1], TextSize = 20, FontFace = BOLD, TextColor3 = Color3.fromRGB(40, 40, 40),
@@ -1917,7 +1987,7 @@ RunService.Heartbeat:Connect(function(dt)
 	baseHips[hum] = baseHips[hum] or hum.HipHeight
 
 	local hrpYVel = root.AssemblyLinearVelocity.Y
-	local hipheigh = math.clamp(0 - math.abs(hrpYVel / 35), -1.5, 0)
+	local hipheigh = math.clamp(0 - math.abs(hrpYVel / 20), -1.5, 0)
 
 	-- sink straight away, spring back slowly
 	if hipheigh < offset then
