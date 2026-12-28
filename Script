@@ -15,6 +15,31 @@ local Testing = RunService:IsStudio()
 local localPlayer = Players.LocalPlayer
 warn("RetroDays Launched in " .. (Testing and "Testing Mode" or "Executor Mode"))
 
+-- {{ Remove hotbar/backpack GUIs on startup and every respawn }}
+local playerGui = localPlayer:WaitForChild("PlayerGui")
+
+local function removeHotbarAndBackpackGuis(root)
+	for _, obj in ipairs(root:GetDescendants()) do
+		local name = obj.Name:lower()
+		if name:find("hotbar", 1, true) or name:find("backpack", 1, true) then
+			obj:Destroy()
+		end
+	end
+end
+
+removeHotbarAndBackpackGuis(playerGui)
+
+playerGui.DescendantAdded:Connect(function(obj)
+	local name = obj.Name:lower()
+	if name:find("hotbar", 1, true) or name:find("backpack", 1, true) then
+		obj:Destroy()
+	end
+end)
+
+localPlayer.CharacterAdded:Connect(function()
+	task.defer(removeHotbarAndBackpackGuis, playerGui)
+end)
+
 -- {{ CONFIG }}
 local OLD_MATERIALS_ONLY = true -- flatten every material to plastic
 local SKY_FACES = {
@@ -1791,10 +1816,25 @@ do
 	RunService:BindToRenderStep("LensFlareUpdate", 1000, updateLensFlare)
 end
 
--- {{ Classic HUD }}
-for _, kind in ipairs({"Health", "Backpack", "PlayerList"}) do
-	pcall(StarterGui.SetCoreGuiEnabled, StarterGui, Enum.CoreGuiType[kind], false)
+-- {{ Keep default CoreGui disabled }}
+local function disableDefaultCoreGui()
+	for _, kind in ipairs({"Health", "Backpack", "PlayerList"}) do
+		pcall(function()
+			StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType[kind], false)
+		end)
+	end
 end
+
+task.spawn(function()
+	while true do
+		disableDefaultCoreGui()
+		task.wait(1)
+	end
+end)
+
+localPlayer.CharacterAdded:Connect(function()
+	task.defer(disableDefaultCoreGui)
+end)
 
 local function clearCoreTopbar()
 	pcall(function()
@@ -1937,7 +1977,8 @@ end)
 
 -- health: thin bar with a blue label
 local health = panel({
-	AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(1, -60 * UI_SCALE, 0.34, 0),
+	AnchorPoint = Vector2.new(0.5, 0),
+	Position = UDim2.new(1, -48 * UI_SCALE, 0, 324 * UI_SCALE),
 	Size = UDim2.fromOffset(60, 115), BackgroundTransparency = 1,
 })
 local back = new("Frame", health, {
@@ -1953,6 +1994,112 @@ text("TextLabel", health, {
 	Text = "Health", TextSize = 19, FontFace = BOLD, TextColor3 = Color3.fromRGB(30, 30, 200),
 })
 
+local CHAT_NAME_COLORS = {
+	Color3.fromRGB(253, 41, 67),   -- Brick red
+	Color3.fromRGB(1, 162, 255),   -- Bright blue
+	Color3.fromRGB(2, 184, 87),    -- Earth green
+	Color3.fromRGB(180, 128, 255), -- Bright violet
+	Color3.fromRGB(218, 133, 65),  -- Bright orange
+	Color3.fromRGB(245, 205, 48),  -- Bright yellow
+	Color3.fromRGB(232, 186, 200), -- Light reddish violet
+	Color3.fromRGB(215, 197, 154), -- Brick yellow
+}
+
+local function getNameColorFromUsername(username)
+	local value = 0
+	for i = 1, #username do
+		local cValue = string.byte(username, i)
+		local reverseIndex = #username - i + 1
+		if #username % 2 == 1 then
+			reverseIndex -= 1
+		end
+		if reverseIndex % 4 >= 2 then
+			cValue = -cValue
+		end
+		value += cValue
+	end
+	return CHAT_NAME_COLORS[(value % #CHAT_NAME_COLORS) + 1]
+end
+
+
+-- {{ Classic overhead health bars for other players }}
+local overheadBars = setmetatable({}, { __mode = "k" })
+
+local function attachOverheadHealthbar(player, character)
+	if not character then return end
+	task.spawn(function()
+		local head = character:WaitForChild("Head", 10)
+		local hum = character:WaitForChild("Humanoid", 10)
+		if not hum or player.Character ~= character then return end
+		hum.HealthDisplayType = Enum.HumanoidHealthDisplayType.AlwaysOff
+		if player == localPlayer or not head or overheadBars[character] then return end
+		overheadBars[character] = true
+
+		local billboard = Instance.new("BillboardGui")
+		billboard.Name = "RetroOverheadHealth"
+		billboard.Adornee = head
+		billboard.Size = UDim2.fromOffset(160, 34)
+		billboard.StudsOffset = Vector3.new(0, 2.65, 0)
+		billboard.AlwaysOnTop = true
+		billboard.MaxDistance = 120
+		billboard.Parent = head
+
+		local nameLabel = Instance.new("TextLabel")
+		nameLabel.Name = "PlayerName"
+		nameLabel.BackgroundTransparency = 1
+		nameLabel.Position = UDim2.fromOffset(0, 0)
+		nameLabel.Size = UDim2.fromOffset(160, 21)
+		nameLabel.FontFace = FONT
+		nameLabel.Text = player.Name
+		nameLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+		nameLabel.TextSize = 18
+		nameLabel.TextStrokeTransparency = 1
+		nameLabel.TextTruncate = Enum.TextTruncate.AtEnd
+		nameLabel.Parent = billboard
+
+		local background = Instance.new("Frame")
+		background.Name = "Background"
+		background.Position = UDim2.fromOffset(48, 23)
+		background.Size = UDim2.fromOffset(64, 9)
+		background.BackgroundColor3 = Color3.fromRGB(180, 35, 35)
+		background.BorderSizePixel = 0
+		background.Parent = billboard
+
+		local barFill = Instance.new("Frame")
+		barFill.Name = "Fill"
+		barFill.Size = UDim2.fromScale(1, 1)
+		barFill.BackgroundColor3 = Color3.fromRGB(80, 220, 50)
+		barFill.BorderSizePixel = 0
+		barFill.Parent = background
+
+		local function updateHealth()
+			local ratio = hum.MaxHealth > 0 and math.clamp(hum.Health / hum.MaxHealth, 0, 1) or 0
+			barFill.Size = UDim2.fromScale(ratio, 1)
+			billboard.Enabled = hum.Health > 0
+		end
+
+		hum.HealthChanged:Connect(updateHealth)
+		hum:GetPropertyChangedSignal("MaxHealth"):Connect(updateHealth)
+		hum.Died:Connect(function() billboard.Enabled = false end)
+		updateHealth()
+		character.AncestryChanged:Connect(function(_, parent)
+			if not parent then billboard:Destroy() end
+		end)
+	end)
+end
+
+local function hookOverheadHealthbars(player)
+	if player.Character then attachOverheadHealthbar(player, player.Character) end
+	player.CharacterAdded:Connect(function(character)
+		attachOverheadHealthbar(player, character)
+	end)
+end
+
+Players.PlayerAdded:Connect(hookOverheadHealthbars)
+for _, player in ipairs(Players:GetPlayers()) do
+	hookOverheadHealthbars(player)
+end
+
 -- hotbar: bottom-left, grows with the number of tools
 local bar = panel({
 	AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1),
@@ -1964,6 +2111,24 @@ new("UIListLayout", bar, {
 })
 
 local order, buttons = {}, {}
+local equippedStates = setmetatable({}, { __mode = "k" })
+local equippedStateVersions = setmetatable({}, { __mode = "k" })
+local trackedTools = setmetatable({}, { __mode = "k" })
+local clickVersions = setmetatable({}, { __mode = "k" })
+
+local function trackTool(tool)
+	if trackedTools[tool] then return end
+	trackedTools[tool] = true
+	equippedStates[tool] = tool.Parent == localPlayer.Character
+	equippedStateVersions[tool] = 0
+	tool.AncestryChanged:Connect(function()
+		local newState = tool.Parent == localPlayer.Character
+		if equippedStates[tool] ~= newState then
+			equippedStates[tool] = newState
+			equippedStateVersions[tool] = (equippedStateVersions[tool] or 0) + 1
+		end
+	end)
+end
 
 local function refreshTools()
 	local backpack = localPlayer:FindFirstChildOfClass("Backpack")
@@ -1974,6 +2139,7 @@ local function refreshTools()
 			for _, tool in ipairs(container:GetChildren()) do
 				if tool:IsA("Tool") then
 					owned[tool] = true
+					trackTool(tool)
 					if not table.find(order, tool) then table.insert(order, tool) end
 				end
 			end
@@ -1988,12 +2154,35 @@ local function equip(index)
 	local tool = order[index]
 	local char = localPlayer.Character
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	if not tool or not hum or hum.Health <= 0 then return end
-	local wasHeld = tool.Parent == char
-	hum:UnequipTools()
-	if not wasHeld then hum:EquipTool(tool) end
-end
+	local backpack = localPlayer:FindFirstChildOfClass("Backpack")
+	if not tool or not hum or hum.Health <= 0 or not backpack then return end
 
+	local wasEquipped = tool.Parent == char
+	clickVersions[tool] = (clickVersions[tool] or 0) + 1
+	local clickVersion = clickVersions[tool]
+
+	task.delay(0.1, function()
+		if clickVersions[tool] ~= clickVersion then return end
+		local currentChar = localPlayer.Character
+		local currentHum = currentChar and currentChar:FindFirstChildOfClass("Humanoid")
+		local currentBackpack = localPlayer:FindFirstChildOfClass("Backpack")
+		if not currentHum or currentHum.Health <= 0 or not currentBackpack then return end
+		if tool.Parent ~= currentChar and tool.Parent ~= currentBackpack then return end
+
+		-- If another action changed this tool during the grace period, leave it alone.
+		local currentlyEquipped = tool.Parent == currentChar
+		if currentlyEquipped ~= wasEquipped then return end
+
+		if wasEquipped then
+			currentHum:UnequipTools()
+			if tool.Parent == currentChar then
+				tool.Parent = currentBackpack
+			end
+		else
+			currentHum:EquipTool(tool)
+		end
+	end)
+end
 local function drawTools()
 	for i = 1, 10 do
 		local tool = order[i]
@@ -2027,26 +2216,51 @@ local function drawTools()
 	end
 end
 
-local KEYS = { "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Zero" }
-UIS.InputBegan:Connect(function(input, processed)
-	if processed or not hud.Parent then return end
-	local index = table.find(KEYS, input.KeyCode.Name)
-	if index then equip(index) end
-end)
+local HOTBAR_KEYS = {
+	Enum.KeyCode.One, Enum.KeyCode.Two, Enum.KeyCode.Three, Enum.KeyCode.Four,
+	Enum.KeyCode.Five, Enum.KeyCode.Six, Enum.KeyCode.Seven, Enum.KeyCode.Eight,
+	Enum.KeyCode.Nine, Enum.KeyCode.Zero,
+}
+
+ContextActionService:BindActionAtPriority("RetroDaysHotbarKeys", function(_, state, input)
+	if state ~= Enum.UserInputState.Begin or not hud.Parent then
+		return Enum.ContextActionResult.Pass
+	end
+	if UIS:GetFocusedTextBox() then
+		return Enum.ContextActionResult.Pass
+	end
+
+	local index = table.find(HOTBAR_KEYS, input.KeyCode)
+	if index then
+		equip(index)
+		return Enum.ContextActionResult.Sink
+	end
+	return Enum.ContextActionResult.Pass
+end, false, 3000, table.unpack(HOTBAR_KEYS))
 
 -- player list (compact size & tighter vertical row spacing, dynamic columns per leaderstat)
 local NAME_COL_WIDTH = 132
 local STAT_COL_WIDTH = 72
 local ROW_HEIGHT = 22
 
-local board = panel({
+local MAX_BOARD_HEIGHT = 300
+local BOARD_PADDING = 6
+
+local board = new("ScrollingFrame", hud, {
 	AnchorPoint = Vector2.new(1, 0),
 	Position = UDim2.new(1, -10, 0, 10),
-	Size = UDim2.fromOffset(NAME_COL_WIDTH + 10, 0),
-	AutomaticSize = Enum.AutomaticSize.Y,
+	Size = UDim2.fromOffset(NAME_COL_WIDTH + 10, ROW_HEIGHT + BOARD_PADDING),
+	CanvasSize = UDim2.fromOffset(0, 0),
+	AutomaticCanvasSize = Enum.AutomaticSize.Y,
+	ScrollBarThickness = 6,
+	ScrollBarImageColor3 = Color3.fromRGB(220, 220, 220),
+	ScrollBarImageTransparency = 1,
+	ScrollingDirection = Enum.ScrollingDirection.Y,
+	ElasticBehavior = Enum.ElasticBehavior.WhenScrollable,
 	BackgroundColor3 = GREY,
 	BackgroundTransparency = 0.45,
 })
+new("UIScale", board, { Scale = UI_SCALE })
 new("UIListLayout", board, {
 	SortOrder = Enum.SortOrder.LayoutOrder,
 	Padding = UDim.new(0, 0),
@@ -2057,33 +2271,6 @@ new("UIPadding", board, {
 	PaddingTop = UDim.new(0, 3),
 	PaddingBottom = UDim.new(0, 3),
 })
-
-local CHAT_NAME_COLORS = {
-	Color3.fromRGB(253, 41, 67),   -- Brick red
-	Color3.fromRGB(1, 162, 255),   -- Bright blue
-	Color3.fromRGB(2, 184, 87),    -- Earth green
-	Color3.fromRGB(180, 128, 255), -- Bright violet
-	Color3.fromRGB(218, 133, 65),  -- Bright orange
-	Color3.fromRGB(245, 205, 48),  -- Bright yellow
-	Color3.fromRGB(232, 186, 200), -- Light reddish violet
-	Color3.fromRGB(215, 197, 154), -- Brick yellow
-}
-
-local function getNameColorFromUsername(username)
-	local value = 0
-	for i = 1, #username do
-		local cValue = string.byte(username, i)
-		local reverseIndex = #username - i + 1
-		if #username % 2 == 1 then
-			reverseIndex -= 1
-		end
-		if reverseIndex % 4 >= 2 then
-			cValue = -cValue
-		end
-		value += cValue
-	end
-	return CHAT_NAME_COLORS[(value % #CHAT_NAME_COLORS) + 1]
-end
 
 local function collectStatColumns(players)
 	local columns = {}
@@ -2112,7 +2299,8 @@ local function drawBoard()
 	local players = Players:GetPlayers()
 	local statColumns = collectStatColumns(players)
 	local totalWidth = NAME_COL_WIDTH + (#statColumns * STAT_COL_WIDTH) + 10
-	board.Size = UDim2.fromOffset(totalWidth, 0)
+	local contentHeight = ((#players + 1) * ROW_HEIGHT) + BOARD_PADDING
+	board.Size = UDim2.fromOffset(totalWidth, math.min(contentHeight, MAX_BOARD_HEIGHT))
 
 	local function makeRow(orderIndex, playerLabel, playerColor, statValues, isHeader)
 		local rowFrame = new("Frame", board, {
