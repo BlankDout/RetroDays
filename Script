@@ -178,9 +178,9 @@ local function retroForceField(ff)
 
 	local model = ff.Parent
 	local boxes = {}
-	for _, name in ipairs({"Head", "Torso", "Left Arm", "Right Arm", "Left Leg", "Right Leg"}) do
+	for _, name in ipairs({"Head", "Torso", "UpperTorso", "Left Arm", "Right Arm", "Left Leg", "Right Leg", "LeftUpperArm", "RightUpperArm", "LeftUpperLeg", "RightUpperLeg"}) do
 		local limb = model and model:FindFirstChild(name)
-		if limb then
+		if limb and limb:IsA("BasePart") then
 			local box = Instance.new("SelectionBox")
 			box.Adornee = limb
 			box.LineThickness = 0.05
@@ -209,18 +209,19 @@ end
 local prepared = setmetatable({}, { __mode = "k" })
 
 local function stripAnimations(char, hum)
-	if prepared[char] then return end
-	prepared[char] = true
+	if not prepared[char] then
+		prepared[char] = true
 
-	local function removeAnimate(child)
-		if child.Name == "Animate" and child:IsA("LuaSourceContainer") then
-			pcall(function() child.Disabled = true end)
-			task.defer(child.Destroy, child)
+		local function removeAnimate(child)
+			if child.Name == "Animate" and child:IsA("LuaSourceContainer") then
+				pcall(function() child.Disabled = true end)
+				task.defer(child.Destroy, child)
+			end
 		end
-	end
-	char.ChildAdded:Connect(removeAnimate)
-	for _, child in ipairs(char:GetChildren()) do
-		removeAnimate(child)
+		char.ChildAdded:Connect(removeAnimate)
+		for _, child in ipairs(char:GetChildren()) do
+			removeAnimate(child)
+		end
 	end
 
 	task.spawn(function()
@@ -233,110 +234,274 @@ local function stripAnimations(char, hum)
 	end)
 end
 
--- {{ Classic R6 animation }}
+-- {{ Classic R6 & R15 animation controller }}
 local controllers = {}
 
-local function createController(char, hum)
-	if controllers[char] then return end
-	local torso = char:WaitForChild("Torso", 10)
-	if not torso then return end
+local function findR15Motor(char, motorName, partHint)
+	if partHint then
+		local part = char:FindFirstChild(partHint)
+		if part then
+			local m = part:FindFirstChild(motorName, true)
+			if m and m:IsA("Motor6D") then
+				return m
+			end
+		end
+	end
+	for _, desc in ipairs(char:GetDescendants()) do
+		if desc:IsA("Motor6D") and desc.Name == motorName then
+			return desc
+		end
+	end
+	return nil
+end
 
-	local rightSh = torso:WaitForChild("Right Shoulder", 5)
-	local leftSh = torso:WaitForChild("Left Shoulder", 5)
-	local rightHip = torso:WaitForChild("Right Hip", 5)
-	local leftHip = torso:WaitForChild("Left Hip", 5)
-	if not (rightSh and leftSh and rightHip and leftHip) or hum.Health <= 0 then return end
+local function createController(char, hum)
+	if controllers[char] and controllers[char].hum == hum then return end
+	if not hum or hum.Health <= 0 then return end
+
+	local rigType = hum.RigType
+	local rightSh, leftSh, rightHip, leftHip
+	local r15BaseC0 = {}
+
+	if rigType == Enum.HumanoidRigType.R6 then
+		local torso = char:WaitForChild("Torso", 10)
+		if not torso then return end
+		rightSh = torso:WaitForChild("Right Shoulder", 5)
+		leftSh = torso:WaitForChild("Left Shoulder", 5)
+		rightHip = torso:WaitForChild("Right Hip", 5)
+		leftHip = torso:WaitForChild("Left Hip", 5)
+		if not (rightSh and leftSh and rightHip and leftHip) then return end
+	elseif rigType == Enum.HumanoidRigType.R15 then
+		local upperTorso = char:WaitForChild("UpperTorso", 10)
+		if not upperTorso then return end
+		rightSh = findR15Motor(char, "RightShoulder", "RightUpperArm")
+		leftSh = findR15Motor(char, "LeftShoulder", "LeftUpperArm")
+		rightHip = findR15Motor(char, "RightHip", "RightUpperLeg")
+		leftHip = findR15Motor(char, "LeftHip", "LeftUpperLeg")
+		if not (rightSh and leftSh and rightHip and leftHip) then return end
+		r15BaseC0.rightSh = rightSh.C0
+		r15BaseC0.leftSh = leftSh.C0
+		r15BaseC0.rightHip = rightHip.C0
+		r15BaseC0.leftHip = leftHip.C0
+	else
+		return
+	end
 
 	stripAnimations(char, hum)
 
 	local c = {
-		hum = hum, pose = "Standing", toolAnim = "None", toolAnimTime = 0,
+		hum = hum,
+		rigType = rigType,
+		pose = "Standing",
+		toolAnim = "None",
+		toolAnimTime = 0,
 		elapsed = 0,
 		rate = char == localPlayer.Character and 0.1 or 0.2,
 	}
 	controllers[char] = c
 
-	hum.Running:Connect(function(speed) c.pose = speed > 0.01 and "Running" or "Standing" end)
+	hum.Running:Connect(function(speed)
+		if c.pose ~= "Dead" then
+			c.pose = speed > 0.01 and "Running" or "Standing"
+		end
+	end)
 	hum.Climbing:Connect(function(speed)
-		c.pose = "Climbing"
-		c.climbSpeed = speed
+		if c.pose ~= "Dead" then
+			c.pose = "Climbing"
+			c.climbSpeed = speed
+		end
 	end)
 	for _, event in ipairs({"Died", "Jumping", "GettingUp", "FreeFalling", "FallingDown",
 		"Seated", "PlatformStanding"}) do
 		hum[event]:Connect(function(active)
 			if active == false then return end
-			c.pose = event == "Died" and "Dead" or event
+			if event == "GettingUp" then
+				c.pose = hum.MoveDirection.Magnitude > 0.01 and "Running" or "Standing"
+			else
+				c.pose = event == "Died" and "Dead" or event
+			end
 		end)
 	end
 
-	local function setArms(right, left, velocity)
-		rightSh.MaxVelocity, leftSh.MaxVelocity = velocity, velocity
-		rightSh.DesiredAngle, leftSh.DesiredAngle = right, left
+	local function applyPose(rShAngle, lShAngle, rHipAngle, lHipAngle, lerpAlpha)
+		if c.rigType == Enum.HumanoidRigType.R6 then
+			rightSh.DesiredAngle = rShAngle
+			leftSh.DesiredAngle = lShAngle
+			rightHip.DesiredAngle = rHipAngle
+			leftHip.DesiredAngle = lHipAngle
+		else
+			-- R15 Motor6D rotation replication around X axis
+			local targetRSh = r15BaseC0.rightSh * CFrame.Angles(rShAngle, 0, 0)
+			local targetLSh = r15BaseC0.leftSh * CFrame.Angles(lShAngle, 0, 0)
+			local targetRHip = r15BaseC0.rightHip * CFrame.Angles(rHipAngle, 0, 0)
+			local targetLHip = r15BaseC0.leftHip * CFrame.Angles(lHipAngle, 0, 0)
+			local alpha = lerpAlpha or 0.45
+			rightSh.C0 = rightSh.C0:Lerp(targetRSh, alpha)
+			leftSh.C0 = leftSh.C0:Lerp(targetLSh, alpha)
+			rightHip.C0 = rightHip.C0:Lerp(targetRHip, alpha)
+			leftHip.C0 = leftHip.C0:Lerp(targetLHip, alpha)
+		end
 	end
 
 	function c.move(now)
+		if not c.hum or not c.hum.Parent or c.hum.Health <= 0 then
+			c.pose = "Dead"
+			return
+		end
+
 		local pose = c.pose
 		if pose == "Dead" then return end
 
+		if c.rigType == Enum.HumanoidRigType.R6 then
+			if pose == "Jumping" or pose == "FreeFalling" then
+				rightSh.MaxVelocity, leftSh.MaxVelocity = 0.5, 0.5
+				applyPose(3.14, -3.14, 0, 0)
+				return
+			end
+			if pose == "Seated" then
+				rightSh.MaxVelocity, leftSh.MaxVelocity = 0.15, 0.15
+				applyPose(1.57, -1.57, 1.57, -1.57)
+				return
+			end
+
+			local amp, freq, fudge = 0.1, 1, 0
+			if pose == "Running" then
+				amp, freq = 1, 9
+				rightSh.MaxVelocity, leftSh.MaxVelocity = 0.15, 0.15
+			elseif pose == "Climbing" then
+				amp, freq, fudge = 1, 9, 3.14
+				rightSh.MaxVelocity, leftSh.MaxVelocity = 0.5, 0.5
+			else
+				rightSh.MaxVelocity, leftSh.MaxVelocity = 0.15, 0.15
+			end
+
+			local angle = amp * math.sin(now * freq)
+			local rSh = angle + fudge
+			local lSh = angle - fudge
+			local rHip = -angle
+			local lHip = -angle
+
+			local tool = char:FindFirstChildOfClass("Tool")
+			if not tool then
+				c.toolAnim, c.toolAnimTime = "None", 0
+				applyPose(rSh, lSh, rHip, lHip)
+				return
+			end
+
+			local message = tool:FindFirstChild("toolanim")
+			if message and message:IsA("StringValue") then
+				c.toolAnim = message.Value
+				message:Destroy()
+				c.toolAnimTime = now + 0.3
+			end
+			if now > c.toolAnimTime then
+				c.toolAnim = "None"
+			end
+
+			if c.toolAnim == "Slash" then
+				rightSh.MaxVelocity = 0.5
+				rSh = 0
+			elseif c.toolAnim == "Lunge" then
+				rightSh.MaxVelocity, leftSh.MaxVelocity = 0.5, 0.5
+				rSh, lSh = 1.57, 1
+				rHip, lHip = 1.57, 1
+			else
+				rSh = 1.57
+			end
+
+			applyPose(rSh, lSh, rHip, lHip)
+			return
+		end
+
+		-- R15 classic-style replication
+		local rSh, lSh, rHip, lHip = 0, 0, 0, 0
 		if pose == "Jumping" or pose == "FreeFalling" then
-			setArms(3.14, -3.14, 0.5)
-			rightHip.DesiredAngle, leftHip.DesiredAngle = 0, 0
-			return
+			rSh, lSh = -math.pi, -math.pi
+			rHip, lHip = 0, 0
+		elseif pose == "Seated" then
+			rSh, lSh = -math.pi / 2, -math.pi / 2
+			rHip, lHip = math.pi / 2, math.pi / 2
+		else
+			local amp, freq, fudge = 0.12, 1.5, 0
+			if pose == "Running" then
+				amp, freq = 0.95, 9
+			elseif pose == "Climbing" then
+				amp, freq, fudge = 0.95, 9, math.pi
+			end
+			local angle = amp * math.sin(now * freq)
+			rSh = -(angle + fudge)
+			lSh = -(angle - fudge)
+			rHip = angle
+			lHip = angle
 		end
-		if pose == "Seated" then
-			setArms(1.57, -1.57, 0.15)
-			rightHip.DesiredAngle, leftHip.DesiredAngle = 1.57, -1.57
-			return
-		end
-
-		local amp, freq, fudge = 0.1, 1, 0
-		if pose == "Running" then
-			amp, freq = 1, 9
-			rightSh.MaxVelocity, leftSh.MaxVelocity = 0.15, 0.15
-		elseif pose == "Climbing" then
-			amp, freq, fudge = 1, 9, 3.14
-			rightSh.MaxVelocity, leftSh.MaxVelocity = 0.5, 0.5
-		end
-
-		local angle = amp * math.sin(now * freq)
-		rightSh.DesiredAngle, leftSh.DesiredAngle = angle + fudge, angle - fudge
-		rightHip.MaxVelocity, leftHip.MaxVelocity = 0.15, 0.15
-		rightHip.DesiredAngle, leftHip.DesiredAngle = -angle, -angle
 
 		local tool = char:FindFirstChildOfClass("Tool")
-		if not tool then
-			c.toolAnim, c.toolAnimTime = "None", 0
-			return
-		end
+		if tool then
+			local message = tool:FindFirstChild("toolanim")
+			if message and message:IsA("StringValue") then
+				c.toolAnim = message.Value
+				message:Destroy()
+				c.toolAnimTime = now + 0.3
+			end
+			if now > c.toolAnimTime then
+				c.toolAnim = "None"
+			end
 
-		local message = tool:FindFirstChild("toolanim")
-		if message and message:IsA("StringValue") then
-			c.toolAnim = message.Value
-			message:Destroy()
-			c.toolAnimTime = now + 0.3
-		end
-		if now > c.toolAnimTime then
-			c.toolAnim = "None"
-		end
-
-		if c.toolAnim == "Slash" then
-			rightSh.MaxVelocity, rightSh.DesiredAngle = 0.5, 0
-		elseif c.toolAnim == "Lunge" then
-			setArms(1.57, 1, 0.5)
-			rightHip.MaxVelocity, leftHip.MaxVelocity = 0.5, 0.5
-			rightHip.DesiredAngle, leftHip.DesiredAngle = 1.57, 1
+			if c.toolAnim == "Slash" then
+				rSh = 0
+			elseif c.toolAnim == "Lunge" then
+				rSh, lSh = -math.pi / 2, -0.8
+				rHip, lHip = math.pi / 2, 0.8
+			elseif pose ~= "Jumping" and pose ~= "FreeFalling" and pose ~= "Seated" then
+				rSh = -math.pi / 2
+			end
 		else
-			rightSh.DesiredAngle = 1.57 -- tool held straight out
+			c.toolAnim, c.toolAnimTime = "None", 0
+		end
+
+		applyPose(rSh, lSh, rHip, lHip, 0.5)
+	end
+end
+
+local function attachCharacterSystems(char)
+	if not char then return end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	if hum then
+		controllers[char] = nil
+		task.spawn(createController, char, hum)
+	end
+	char.ChildAdded:Connect(function(child)
+		if child:IsA("Humanoid") then
+			controllers[char] = nil
+			task.spawn(createController, char, child)
+		end
+	end)
+end
+
+local function tryCharacter(obj)
+	if obj:IsA("Model") and Players:GetPlayerFromCharacter(obj) then
+		attachCharacterSystems(obj)
+	elseif obj:IsA("Humanoid") then
+		local char = obj.Parent
+		if char then
+			task.spawn(createController, char, obj)
 		end
 	end
 end
 
-local function tryCharacter(obj)
-	if not obj:IsA("Humanoid") then return end
-	local char = obj.Parent
-	if char and obj.RigType == Enum.HumanoidRigType.R6 then
-		task.spawn(createController, char, obj)
+local function hookPlayer(plr)
+	if plr.Character then
+		attachCharacterSystems(plr.Character)
 	end
+	plr.CharacterAdded:Connect(function(char)
+		controllers[char] = nil
+		attachCharacterSystems(char)
+	end)
+end
+
+Players.PlayerAdded:Connect(hookPlayer)
+for _, plr in ipairs(Players:GetPlayers()) do
+	hookPlayer(plr)
 end
 
 -- {{ Startup }}
@@ -356,8 +521,14 @@ task.delay(1, retroLighting)
 RunService.Heartbeat:Connect(function(dt)
 	local now = os.clock()
 	for char, c in pairs(controllers) do
-		if not char:IsDescendantOf(workspace) or c.hum.Health <= 0 then
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if not char or not char:IsDescendantOf(workspace) or not hum or hum.Health <= 0 then
 			controllers[char] = nil
+			continue
+		end
+		if c.hum ~= hum then
+			controllers[char] = nil
+			task.spawn(createController, char, hum)
 			continue
 		end
 		c.elapsed += dt
@@ -1235,11 +1406,11 @@ do
 			local function OnCharacterAdded(newCharacter)
 				local hum = findPlayerHumanoid(player)
 				local start = tick()
-				while tick() - start < 0.3 and (hum == nil or hum:FindFirstChild("Torso") == nil) do
+				while tick() - start < 0.3 and (hum == nil or (hum:FindFirstChild("Torso") == nil and hum:FindFirstChild("UpperTorso") == nil)) do
 					task.wait()
 					hum = findPlayerHumanoid(player)
 				end
-				local torso = hum and hum:FindFirstChild("Torso")
+				local torso = hum and (hum:FindFirstChild("Torso") or hum:FindFirstChild("UpperTorso"))
 				if hum and torso and player.Character == newCharacter then
 					local newDesiredLook = (torso.CFrame.lookVector - Vector3_new(0, 0.23, 0)).unit
 					local horizontalShift = findAngleBetweenXZVectors(newDesiredLook, main:GetCameraLook())
