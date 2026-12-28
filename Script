@@ -1,0 +1,1931 @@
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local Lighting = game:GetService("Lighting")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local UIS = UserInputService
+local StarterGui = game:GetService("StarterGui")
+local CoreGui = game:GetService("CoreGui")
+local GuiService = game:GetService("GuiService")
+local ContextActionService = game:GetService("ContextActionService")
+local TeleportService = game:GetService("TeleportService")
+local Debris = game:GetService("Debris")
+
+local Testing = RunService:IsStudio()
+local localPlayer = Players.LocalPlayer
+warn("RetroDays Launched in " .. (Testing and "Testing Mode" or "Executor Mode"))
+
+-- {{ CONFIG }}
+local OLD_MATERIALS_ONLY = true -- flatten every material to plastic
+local SKY_FACES = { Bk="rbxassetid://17507971139", Dn="rbxassetid://17507972181", Ft="rbxassetid://17507973555", Lf="rbxassetid://17507974218", Rt="rbxassetid://17507974710", Up="rbxassetid://17507975231" }
+
+local FORCEFIELD_FADE = 0.5 -- seconds from one colour to the other
+local HIP_RECOVERY = 8 -- lower is mushier, math.huge uses the raw formula
+
+-- Camera & PopperCam config
+local POPPER_ENABLED = true
+local POP_RESTORE_RATE = 0.3
+local TARGET_FRAMERATE = 40 -- set to nil to disable the 40 FPS limiter loop
+
+-- Lens flare config
+local LENS_FLARE_ENABLED = true
+
+local TOP_STUDS, BOTTOM_STUDS = "rbxassetid://133948275", "rbxassetid://65432522"
+local OLD_SPAWN = "rbxasset://textures/SpawnLocation.png"
+local SPAWN_2009 = "rbxassetid://121956677467316"
+
+-- {{ Studs and materials }}
+local function addStud(part, face, texture, tile)
+	local t = Instance.new("Texture")
+	t.Name = "Retro" .. face.Name
+	t.Texture = texture
+	t.StudsPerTileU, t.StudsPerTileV = tile, tile
+	t.Face = face
+	t.Transparency = part.Transparency
+	t.Parent = part
+	part:GetPropertyChangedSignal("Transparency"):Connect(function()
+		t.Transparency = part.Transparency
+	end)
+end
+
+local FACES = {
+	TopSurface = Enum.NormalId.Top, BottomSurface = Enum.NormalId.Bottom,
+	FrontSurface = Enum.NormalId.Front, BackSurface = Enum.NormalId.Back,
+	LeftSurface = Enum.NormalId.Left, RightSurface = Enum.NormalId.Right,
+}
+
+local function addStuds(part)
+	if not part:IsA("Part") and not part:IsA("SpawnLocation") and not part:IsA("Seat")
+		and not part:IsA("VehicleSeat") then return end
+	if part:IsA("Part") and part.Shape ~= Enum.PartType.Block then return end
+	if part:FindFirstChildWhichIsA("DataModelMesh") then return end
+
+	-- respect the builder's surface types if any are set
+	local explicit = false
+	for property, face in pairs(FACES) do
+		local surface = part[property]
+		if surface == Enum.SurfaceType.Studs then
+			addStud(part, face, TOP_STUDS, 1)
+			explicit = true
+		elseif surface == Enum.SurfaceType.Inlet then
+			addStud(part, face, BOTTOM_STUDS, 2)
+			explicit = true
+		end
+	end
+
+	if not explicit then
+		addStud(part, Enum.NormalId.Top, TOP_STUDS, 1)
+		addStud(part, Enum.NormalId.Bottom, BOTTOM_STUDS, 2)
+	end
+end
+
+local function retroObject(obj)
+	if obj:IsA("BasePart") and not obj:IsA("Terrain") then
+		local wasPlastic = obj.Material == Enum.Material.Plastic
+		if wasPlastic or OLD_MATERIALS_ONLY then
+			obj.Material = Enum.Material.SmoothPlastic
+		end
+		if wasPlastic then
+			task.defer(addStuds, obj) -- wait for meshes to be parented
+		end
+	elseif obj:IsA("Decal") and obj.Texture == OLD_SPAWN then
+		obj.Texture = SPAWN_2009
+	end
+end
+
+-- {{ Lighting (approximation of the flat 2009 look) }}
+local function retroLighting()
+	for _, child in ipairs(Lighting:GetChildren()) do
+		child:Destroy() -- removes bloom, atmosphere, sun rays, sky, etc.
+	end
+
+	Lighting.GlobalShadows = false
+	Lighting.Brightness = 1
+	Lighting.Ambient = Color3.fromRGB(128, 128, 128)
+	Lighting.OutdoorAmbient = Color3.fromRGB(128, 128, 128)
+	Lighting.ColorShift_Top = Color3.new()
+	Lighting.ColorShift_Bottom = Color3.new()
+	Lighting.EnvironmentDiffuseScale = 0
+	Lighting.EnvironmentSpecularScale = 0
+	Lighting.ExposureCompensation = 0
+	Lighting.ClockTime = 14
+	Lighting.GeographicLatitude = 41.733
+	Lighting.FogStart = 0
+	Lighting.FogEnd = 100000
+
+	if SKY_FACES then
+		local sky = Instance.new("Sky")
+		for face, id in pairs(SKY_FACES) do
+			sky["Skybox" .. face] = id
+		end
+		sky.Parent = Lighting
+	end
+end
+
+-- {{ ForceField: smooth red/blue fade }}
+local function retroForceField(ff)
+	if not ff:IsA("ForceField") then return end
+	ff.Visible = false
+
+	local model = ff.Parent
+	local boxes = {}
+	for _, name in ipairs({"Head", "Torso", "Left Arm", "Right Arm", "Left Leg", "Right Leg"}) do
+		local limb = model and model:FindFirstChild(name)
+		if limb then
+			local box = Instance.new("SelectionBox")
+			box.Adornee = limb
+			box.LineThickness = 0.05
+			box.Parent = limb
+			table.insert(boxes, box)
+		end
+	end
+
+	local info = TweenInfo.new(FORCEFIELD_FADE, Enum.EasingStyle.Linear, Enum.EasingDirection.InOut, -1, true)
+	for _, box in ipairs(boxes) do
+		box.Color3 = Color3.new(1, 0, 0)
+		TweenService:Create(box, info, { Color3 = Color3.new(0, 0, 1) }):Play()
+	end
+
+	local connection
+	connection = ff.AncestryChanged:Connect(function()
+		if ff.Parent == model and ff:IsDescendantOf(workspace) then return end
+		connection:Disconnect()
+		for _, box in ipairs(boxes) do
+			box:Destroy()
+		end
+	end)
+end
+
+-- {{ Remove modern animations }}
+local prepared = setmetatable({}, { __mode = "k" })
+
+local function stripAnimations(char, hum)
+	if prepared[char] then return end
+	prepared[char] = true
+
+	local function removeAnimate(child)
+		if child.Name == "Animate" and child:IsA("LuaSourceContainer") then
+			pcall(function() child.Disabled = true end)
+			task.defer(child.Destroy, child)
+		end
+	end
+	char.ChildAdded:Connect(removeAnimate)
+	for _, child in ipairs(char:GetChildren()) do
+		removeAnimate(child)
+	end
+
+	task.spawn(function()
+		local animator = hum:WaitForChild("Animator", 10)
+		if not animator then return end
+		animator.AnimationPlayed:Connect(function(track) track:Stop(0) end)
+		for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
+			track:Stop(0)
+		end
+	end)
+end
+
+-- {{ Classic R6 animation }}
+local controllers = {}
+
+local function createController(char, hum)
+	if controllers[char] then return end
+	local torso = char:WaitForChild("Torso", 10)
+	if not torso then return end
+
+	local rightSh = torso:WaitForChild("Right Shoulder", 5)
+	local leftSh = torso:WaitForChild("Left Shoulder", 5)
+	local rightHip = torso:WaitForChild("Right Hip", 5)
+	local leftHip = torso:WaitForChild("Left Hip", 5)
+	if not (rightSh and leftSh and rightHip and leftHip) or hum.Health <= 0 then return end
+
+	stripAnimations(char, hum)
+
+	local c = {
+		hum = hum, pose = "Standing", toolAnim = "None", toolAnimTime = 0,
+		elapsed = 0,
+		rate = char == localPlayer.Character and 0.1 or 0.2,
+	}
+	controllers[char] = c
+
+	hum.Running:Connect(function(speed) c.pose = speed > 0.01 and "Running" or "Standing" end)
+	hum.Climbing:Connect(function(speed)
+		c.pose = "Climbing"
+		c.climbSpeed = speed
+	end)
+	for _, event in ipairs({"Died", "Jumping", "GettingUp", "FreeFalling", "FallingDown",
+		"Seated", "PlatformStanding"}) do
+		hum[event]:Connect(function(active)
+			if active == false then return end
+			c.pose = event == "Died" and "Dead" or event
+		end)
+	end
+
+	local function setArms(right, left, velocity)
+		rightSh.MaxVelocity, leftSh.MaxVelocity = velocity, velocity
+		rightSh.DesiredAngle, leftSh.DesiredAngle = right, left
+	end
+
+	function c.move(now)
+		local pose = c.pose
+		if pose == "Dead" then return end
+
+		if pose == "Jumping" or pose == "FreeFalling" then
+			setArms(3.14, -3.14, 0.5)
+			rightHip.DesiredAngle, leftHip.DesiredAngle = 0, 0
+			return
+		end
+		if pose == "Seated" then
+			setArms(1.57, -1.57, 0.15)
+			rightHip.DesiredAngle, leftHip.DesiredAngle = 1.57, -1.57
+			return
+		end
+
+		local amp, freq, fudge = 0.1, 1, 0
+		if pose == "Running" then
+			amp, freq = 1, 9
+			rightSh.MaxVelocity, leftSh.MaxVelocity = 0.15, 0.15
+		elseif pose == "Climbing" then
+			amp, freq, fudge = 1, 9, 3.14
+			rightSh.MaxVelocity, leftSh.MaxVelocity = 0.5, 0.5
+		end
+
+		local angle = amp * math.sin(now * freq)
+		rightSh.DesiredAngle, leftSh.DesiredAngle = angle + fudge, angle - fudge
+		rightHip.MaxVelocity, leftHip.MaxVelocity = 0.15, 0.15
+		rightHip.DesiredAngle, leftHip.DesiredAngle = -angle, -angle
+
+		local tool = char:FindFirstChildOfClass("Tool")
+		if not tool then
+			c.toolAnim, c.toolAnimTime = "None", 0
+			return
+		end
+
+		local message = tool:FindFirstChild("toolanim")
+		if message and message:IsA("StringValue") then
+			c.toolAnim = message.Value
+			message:Destroy()
+			c.toolAnimTime = now + 0.3
+		end
+		if now > c.toolAnimTime then
+			c.toolAnim = "None"
+		end
+
+		if c.toolAnim == "Slash" then
+			rightSh.MaxVelocity, rightSh.DesiredAngle = 0.5, 0
+		elseif c.toolAnim == "Lunge" then
+			setArms(1.57, 1, 0.5)
+			rightHip.MaxVelocity, leftHip.MaxVelocity = 0.5, 0.5
+			rightHip.DesiredAngle, leftHip.DesiredAngle = 1.57, 1
+		else
+			rightSh.DesiredAngle = 1.57 -- tool held straight out
+		end
+	end
+end
+
+local function tryCharacter(obj)
+	if not obj:IsA("Humanoid") then return end
+	local char = obj.Parent
+	if char and obj.RigType == Enum.HumanoidRigType.R6 then
+		task.spawn(createController, char, obj)
+	end
+end
+
+-- {{ Startup }}
+local function handle(obj)
+	retroObject(obj)
+	retroForceField(obj)
+	tryCharacter(obj)
+end
+
+workspace.DescendantAdded:Connect(handle)
+for _, obj in ipairs(workspace:GetDescendants()) do
+	handle(obj)
+end
+
+task.delay(1, retroLighting)
+
+RunService.Heartbeat:Connect(function(dt)
+	local now = os.clock()
+	for char, c in pairs(controllers) do
+		if not char:IsDescendantOf(workspace) or c.hum.Health <= 0 then
+			controllers[char] = nil
+			continue
+		end
+		c.elapsed += dt
+		if c.elapsed >= c.rate then
+			c.elapsed %= c.rate
+			c.move(now)
+		end
+	end
+end)
+
+-- {{ Classic sounds }}
+local soundLib = {
+	Hurt = "rbxassetid://12222058",
+	JumpLocal = "rbxassetid://12221967",
+	JumpUniversal = "rbxassetid://12222200",
+	Walking = "rbxassetid://12221952",
+	Spawning = "rbxassetid://12221944",
+}
+
+local MODERN_SOUNDS = {
+	Died = true, Jumping = true, Running = true, Landing = true, GettingUp = true,
+	FreeFalling = true, Climbing = true, Splash = true, Swimming = true,
+}
+local ours = setmetatable({}, { __mode = "k" })
+local hasSounds = setmetatable({}, { __mode = "k" })
+
+local function addSounds(hum)
+	local char = hum.Parent
+	local plr = char and Players:GetPlayerFromCharacter(char)
+	if not plr or hasSounds[hum] then return end
+	hasSounds[hum] = true
+
+	local head = char:WaitForChild("Head", 10)
+	if not head then return end
+
+	local function mute(obj)
+		if obj:IsA("Sound") and MODERN_SOUNDS[obj.Name] and not ours[obj] then
+			obj.Volume = 0
+			obj:GetPropertyChangedSignal("Volume"):Connect(function()
+				if obj.Volume ~= 0 then obj.Volume = 0 end
+			end)
+		end
+	end
+	char.DescendantAdded:Connect(mute)
+	for _, obj in ipairs(char:GetDescendants()) do
+		mute(obj)
+	end
+
+	local function make(name, id, looped)
+		local s = Instance.new("Sound")
+		s.Name = "Retro" .. name
+		s.SoundId = id
+		s.Looped = looped or false
+		s.Volume = 0.5
+		ours[s] = true
+		s.Parent = head
+		return s
+	end
+
+	local hurt = make("Hurt", soundLib.Hurt)
+	local jump = make("Jump", plr == localPlayer and soundLib.JumpLocal or soundLib.JumpUniversal)
+	local walk = make("Walk", soundLib.Walking, true)
+	local spawned = make("Spawn", soundLib.Spawning)
+	spawned:Play()
+
+	hum.Running:Connect(function(speed)
+		if speed > 0.5 and hum.Health > 0 then
+			if not walk.IsPlaying then walk:Play() end
+		else
+			walk:Stop()
+		end
+	end)
+	hum.Jumping:Connect(function(active)
+		if active then
+			walk:Stop()
+			jump:Play()
+		end
+	end)
+	hum.FreeFalling:Connect(function(active)
+		if active then walk:Stop() end
+	end)
+	hum.Died:Connect(function()
+		walk:Stop()
+		hurt:Play()
+	end)
+end
+
+workspace.DescendantAdded:Connect(function(obj)
+	if obj:IsA("Humanoid") then task.spawn(addSounds, obj) end
+end)
+for _, obj in ipairs(workspace:GetDescendants()) do
+	if obj:IsA("Humanoid") then task.spawn(addSounds, obj) end
+end
+
+-- {{ [RETRIX]Camera: Main, Opacity, Popper & PassCameraEvent }}
+local retroCamera = {}
+
+do
+	local GameSettings = nil
+	pcall(function()
+		GameSettings = UserSettings():GetService("UserGameSettings")
+	end)
+
+	local math_abs = math.abs
+	local math_asin = math.asin
+	local math_atan2 = math.atan2
+	local math_floor = math.floor
+	local math_min = math.min
+	local math_max = math.max
+	local math_pi = math.pi
+	local math_rad = math.rad
+	local Vector2_new = Vector2.new
+	local Vector3_new = Vector3.new
+	local CFrame_Angles = CFrame.Angles
+	local CFrame_new = CFrame.new
+
+	local MIN_Y = math_rad(-80)
+	local MAX_Y = math_rad(80)
+	local ZERO_VECTOR2 = Vector2_new()
+	local ZERO_VECTOR3 = Vector3_new()
+	local UP_VECTOR = Vector3_new(0, 1, 0)
+	local XZ_VECTOR = Vector3_new(1, 0, 1)
+	local TOUCH_SENSITIVTY = Vector2_new(math_pi * 2.25, math_pi * 2)
+	local MOUSE_SENSITIVITY = Vector2_new(math_pi * 4, math_pi * 1.9)
+	local THUMBSTICK_DEADZONE = 0.2
+	local DEADZONE = 0.1
+	local ZOOM_FACTOR = 0.25
+
+	-- Ensure PassCameraEvent exists in PlayerScripts
+	local passCameraEvent = nil
+	do
+		local playerScripts = localPlayer and localPlayer:WaitForChild("PlayerScripts", 10)
+		if playerScripts then
+			local existing = playerScripts:FindFirstChild("PassCameraEvent")
+			if existing and existing:IsA("BindableEvent") then
+				passCameraEvent = existing
+			else
+				local template = script:FindFirstChild("PassCameraEvent")
+				if template and template:IsA("BindableEvent") then
+					passCameraEvent = template:Clone()
+					passCameraEvent.Parent = playerScripts
+				else
+					passCameraEvent = Instance.new("BindableEvent")
+					passCameraEvent.Name = "PassCameraEvent"
+					passCameraEvent.Parent = playerScripts
+				end
+			end
+		end
+	end
+
+	-- Opacity submodule
+	local opacity = {}
+	do
+		local TransparencyDirty = false
+		local Enabled = false
+		local LastTransparency = nil
+		local DescendantAddedConn, DescendantRemovingConn = nil, nil
+		local ToolDescendantAddedConns = {}
+		local ToolDescendantRemovingConns = {}
+		local CachedParts = {}
+
+		local function HasToolAncestor(object)
+			return (object:FindFirstAncestorWhichIsA("Tool")) ~= nil
+		end
+
+		local function IsValidPartToModify(part)
+			if part:IsA("BasePart") or part:IsA("Decal") then
+				return not HasToolAncestor(part)
+			end
+			return false
+		end
+
+		local function TeardownTransparency()
+			for child in pairs(CachedParts) do
+				pcall(function() child.LocalTransparencyModifier = 0 end)
+			end
+			CachedParts = {}
+			TransparencyDirty = true
+			LastTransparency = nil
+
+			if DescendantAddedConn then DescendantAddedConn:Disconnect(); DescendantAddedConn = nil end
+			if DescendantRemovingConn then DescendantRemovingConn:Disconnect(); DescendantRemovingConn = nil end
+			for object, conn in pairs(ToolDescendantAddedConns) do conn:Disconnect(); ToolDescendantAddedConns[object] = nil end
+			for object, conn in pairs(ToolDescendantRemovingConns) do conn:Disconnect(); ToolDescendantRemovingConns[object] = nil end
+		end
+
+		local function SetupTransparency(character)
+			TeardownTransparency()
+			DescendantAddedConn = character.DescendantAdded:Connect(function(object)
+				if IsValidPartToModify(object) then
+					CachedParts[object] = true
+					TransparencyDirty = true
+				elseif object:IsA("Tool") then
+					if ToolDescendantAddedConns[object] then ToolDescendantAddedConns[object]:Disconnect() end
+					ToolDescendantAddedConns[object] = object.DescendantAdded:Connect(function(toolChild)
+						CachedParts[toolChild] = nil
+						if toolChild:IsA("BasePart") or toolChild:IsA("Decal") then
+							toolChild.LocalTransparencyModifier = 0
+						end
+					end)
+					if ToolDescendantRemovingConns[object] then ToolDescendantRemovingConns[object]:Disconnect() end
+					ToolDescendantRemovingConns[object] = object.DescendantRemoving:Connect(function(formerToolChild)
+						task.wait()
+						if character and formerToolChild and formerToolChild:IsDescendantOf(character) then
+							if IsValidPartToModify(formerToolChild) then
+								CachedParts[formerToolChild] = true
+								TransparencyDirty = true
+							end
+						end
+					end)
+				end
+			end)
+
+			DescendantRemovingConn = character.DescendantRemoving:Connect(function(object)
+				if CachedParts[object] then
+					CachedParts[object] = nil
+					pcall(function() object.LocalTransparencyModifier = 0 end)
+				end
+			end)
+
+			for _, desc in ipairs(character:GetDescendants()) do
+				if IsValidPartToModify(desc) then
+					CachedParts[desc] = true
+					TransparencyDirty = true
+				end
+			end
+		end
+
+		function opacity:SetEnabled(newState)
+			if Enabled ~= newState then
+				Enabled = newState
+				self:Update()
+			end
+		end
+
+		function opacity:SetSubject(subject)
+			local character = nil
+			if subject and subject:IsA("Humanoid") then
+				character = subject.Parent
+			elseif subject and subject:IsA("VehicleSeat") and subject.Occupant then
+				character = subject.Occupant.Parent
+			end
+			if character then
+				SetupTransparency(character)
+			else
+				TeardownTransparency()
+			end
+		end
+
+		function opacity:Update()
+			local currentCamera = workspace.CurrentCamera
+			if not currentCamera then return end
+
+			local transparency = 0
+			if Enabled then
+				local distance = (currentCamera.Focus.p - currentCamera.CFrame.p).magnitude
+				if distance < 2 then
+					transparency = 1
+				elseif distance < 6 then
+					transparency = 0.5
+				else
+					transparency = 0
+				end
+			end
+
+			if TransparencyDirty or LastTransparency ~= transparency then
+				for child in pairs(CachedParts) do
+					if child.ClassName == "Decal" then
+						child.LocalTransparencyModifier = math_floor(transparency)
+					else
+						child.LocalTransparencyModifier = transparency
+					end
+				end
+				TransparencyDirty = false
+				LastTransparency = transparency
+			end
+		end
+	end
+
+	-- Main camera controller submodule
+	local main = {}
+	do
+		local humanoid = nil
+		local function findPlayerHumanoid(player)
+			local character = player and player.Character
+			if character then
+				if not (humanoid and humanoid.Parent == character) then
+					humanoid = character:FindFirstChildOfClass("Humanoid")
+				end
+			end
+			return humanoid
+		end
+
+		local function clamp(low, high, num)
+			return (num > high and high or num < low and low or num)
+		end
+
+		local function findAngleBetweenXZVectors(vec2, vec1)
+			return math_atan2(vec1.X * vec2.Z - vec1.Z * vec2.X, vec1.X * vec2.X + vec1.Z * vec2.Z)
+		end
+
+		local function IsFinite(num)
+			return num == num and num ~= 1 / 0 and num ~= -1 / 0
+		end
+
+		local function SCurveTranform(t)
+			t = clamp(-1, 1, t)
+			if t >= 0 then
+				return (.35 * t) / (.35 - t + 1)
+			end
+			return -((.8 * -t) / (.8 + t + 1))
+		end
+
+		local function toSCurveSpace(t)
+			return (1 + DEADZONE) * (2 * math_abs(t) - 1) - DEADZONE
+		end
+
+		local function fromSCurveSpace(t)
+			return t / 2 + 0.5
+		end
+
+		local function gamepadLinearToCurve(thumbstickPosition)
+			local function onAxis(axisValue)
+				local sign = axisValue < 0 and -1 or 1
+				local point = fromSCurveSpace(SCurveTranform(toSCurveSpace(math_abs(axisValue))))
+				return clamp(-1, 1, point * sign)
+			end
+			return Vector2_new(onAxis(thumbstickPosition.x), onAxis(thumbstickPosition.y))
+		end
+
+		local SetCameraOnSpawn = true
+		local isFirstPerson = false
+		local isRightMouseDown = false
+		local isMiddleMouseDown = false
+
+		main.Enabled = false
+		main.RotateInput = ZERO_VECTOR2
+		main.DefaultZoom = 10
+		main.activeGamepad = nil
+		main.PartSubjectHack = nil
+		main.ZoomEnabled = true
+		main.PanEnabled = true
+		main.KeyPanEnabled = true
+
+		local function getYInvert()
+			if GameSettings then
+				local ok, val = pcall(function() return GameSettings:GetCameraYInvertValue() end)
+				if ok and typeof(val) == "number" then return val end
+			end
+			return 1
+		end
+
+		function main:GetHumanoid()
+			return findPlayerHumanoid(localPlayer)
+		end
+
+		function main:GetSubjectPosition()
+			local camera = workspace.CurrentCamera
+			local result = camera and camera.Focus.p or ZERO_VECTOR3
+			local cameraSubject = camera and camera.CameraSubject
+			if cameraSubject then
+				if cameraSubject:IsA("Humanoid") then
+					local char = cameraSubject.Parent
+					if char then
+						local head = char:FindFirstChild("Head")
+						if head and head:IsA("BasePart") then
+							result = head.Position
+						end
+					end
+					if main.PartSubjectHack then
+						main:ZoomCamera(main.PartSubjectHack)
+						main.PartSubjectHack = nil
+						main:UpdateMouseBehavior()
+					end
+				elseif cameraSubject:IsA("BasePart") then
+					result = cameraSubject.Position
+					if not main.PartSubjectHack then
+						main.PartSubjectHack = main:GetCameraZoom()
+						main:ZoomCamera(10)
+						main:UpdateMouseBehavior()
+					end
+				end
+			end
+			return result
+		end
+
+		function main:GetCameraLook()
+			return workspace.CurrentCamera and workspace.CurrentCamera.CFrame.lookVector or Vector3_new(0, 0, 1)
+		end
+
+		function main:GetCameraZoom()
+			if main.currentZoom == nil then
+				main.currentZoom = localPlayer and clamp(localPlayer.CameraMinZoomDistance, localPlayer.CameraMaxZoomDistance, main.DefaultZoom) or main.DefaultZoom
+			end
+			return main.currentZoom
+		end
+
+		function main:GetCameraActualZoom()
+			local camera = workspace.CurrentCamera
+			if camera then
+				return (camera.CFrame.p - camera.Focus.p).Magnitude
+			end
+		end
+
+		function main:ViewSizeX()
+			local camera = workspace.CurrentCamera
+			return camera and camera.ViewportSize.X or 1024
+		end
+
+		function main:ViewSizeY()
+			local camera = workspace.CurrentCamera
+			return camera and camera.ViewportSize.Y or 768
+		end
+
+		function main:ScreenTranslationToAngle(translationVector)
+			return Vector2_new(translationVector.x / self:ViewSizeX(), translationVector.y / self:ViewSizeY())
+		end
+
+		function main:MouseTranslationToAngle(translationVector)
+			return Vector2_new(translationVector.x / 1920, translationVector.y / 1200)
+		end
+
+		function main:RotateVector(startVector, xyRotateVector)
+			local startCFrame = CFrame_new(ZERO_VECTOR3, startVector)
+			local resultLookVector = (CFrame_Angles(0, -xyRotateVector.x, 0) * startCFrame * CFrame_Angles(-xyRotateVector.y, 0, 0)).lookVector
+			return resultLookVector, Vector2_new(xyRotateVector.x, xyRotateVector.y)
+		end
+
+		function main:RotateCamera(startLook, xyRotateVector)
+			local startVertical = math_asin(startLook.y)
+			local yTheta = clamp(-MAX_Y + startVertical, -MIN_Y + startVertical, xyRotateVector.y)
+			return self:RotateVector(startLook, Vector2_new(xyRotateVector.x, yTheta))
+		end
+
+		function main:IsInFirstPerson()
+			return isFirstPerson
+		end
+
+		function main:UpdateMouseBehavior()
+			pcall(function()
+				if isFirstPerson or main.PartSubjectHack then
+					if GameSettings then GameSettings.RotationType = Enum.RotationType.CameraRelative end
+					UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
+				else
+					if GameSettings then GameSettings.RotationType = Enum.RotationType.MovementRelative end
+					if isRightMouseDown or isMiddleMouseDown then
+						UserInputService.MouseBehavior = Enum.MouseBehavior.LockCurrentPosition
+					else
+						UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+					end
+				end
+			end)
+		end
+
+		function main:PlayTick()
+			local now = tick()
+			local lastTickSound = main.LastTickSound or 0
+			if (now - lastTickSound) > 0.03 then
+				local s = Instance.new("Sound")
+				s.SoundId = "rbxasset://sounds/switch3.wav"
+				s.Parent = localPlayer and localPlayer:FindFirstChildOfClass("PlayerGui") or workspace.CurrentCamera
+				pcall(function() s:Play() end)
+				Debris:AddItem(s, 1)
+				main.LastTickSound = now
+			end
+		end
+
+		function main:ZoomCamera(desiredZoom)
+			main.currentZoom = clamp(0.25, 400, desiredZoom)
+			isFirstPerson = self:GetCameraZoom() < 1.5
+			self:UpdateMouseBehavior()
+			return self:GetCameraZoom()
+		end
+
+		function main:ZoomCameraBy(input)
+			local okSetting, capped = pcall(function() return TeleportService:GetTeleportSetting("FPSCapTo30") end)
+			if okSetting and capped then
+				input = input * 1.5
+			end
+			local zoom = main:GetCameraActualZoom()
+			if zoom then
+				if input > 0 then
+					zoom = math_max(1, zoom / (1 + ZOOM_FACTOR * input))
+				elseif input < 0 then
+					zoom = math_min(5000, zoom * (1 - ZOOM_FACTOR * input))
+				end
+				self:ZoomCamera(zoom)
+			end
+			self:PlayTick()
+			return self:GetCameraZoom()
+		end
+
+		function main:ZoomCameraFixedBy(zoomIncrement)
+			return self:ZoomCamera(self:GetCameraZoom() + zoomIncrement)
+		end
+
+		-- Input handling
+		local startPos = nil
+		local lastPos = nil
+		local panBeginLook = nil
+		local fingerTouches = {}
+		local NumUnsunkTouches = 0
+		local StartingDiff = nil
+		local pinchBeginZoom = nil
+		local dynamicThumbstickFrame = nil
+		local flaggedDynamic = {}
+
+		local function getDynamicThumbstickFrame()
+			if dynamicThumbstickFrame and dynamicThumbstickFrame:IsDescendantOf(game) then
+				return dynamicThumbstickFrame
+			end
+			local pg = localPlayer and localPlayer:FindFirstChild("PlayerGui")
+			local touchGui = pg and pg:FindFirstChild("TouchGui")
+			local touchControlFrame = touchGui and touchGui:FindFirstChild("TouchControlFrame")
+			dynamicThumbstickFrame = touchControlFrame and touchControlFrame:FindFirstChild("DynamicThumbstickFrame")
+			return dynamicThumbstickFrame
+		end
+
+		local function inputIsDynamic(input)
+			if flaggedDynamic[input] ~= nil then return flaggedDynamic[input] end
+			if not GameSettings or GameSettings.TouchMovementMode ~= Enum.TouchMovementMode.DynamicThumbstick then
+				return false
+			end
+			local df = getDynamicThumbstickFrame()
+			if not df then return end
+			local pos = input.Position
+			local p0 = df.AbsolutePosition
+			local p1 = p0 + df.AbsoluteSize
+			if p0.X <= pos.X and p0.Y <= pos.Y and pos.X <= p1.X and pos.Y <= p1.Y then
+				flaggedDynamic[input] = true
+				return true
+			end
+			flaggedDynamic[input] = false
+			return false
+		end
+
+		local function OnTouchBegan(input, processed)
+			if not inputIsDynamic(input) then
+				fingerTouches[input] = processed
+				if not processed then
+					NumUnsunkTouches += 1
+				end
+			end
+		end
+
+		local function OnTouchChanged(input, processed)
+			if inputIsDynamic(input) then return end
+			if fingerTouches[input] == nil then
+				fingerTouches[input] = processed
+				if not processed then NumUnsunkTouches += 1 end
+			end
+			if NumUnsunkTouches == 1 then
+				if fingerTouches[input] == false then
+					panBeginLook = panBeginLook or main:GetCameraLook()
+					startPos = startPos or input.Position
+					lastPos = lastPos or startPos
+					main.UserPanningTheCamera = true
+					local delta = Vector2_new(input.Position.X - lastPos.X, (input.Position.Y - lastPos.Y) * getYInvert())
+					if main.PanEnabled then
+						main.RotateInput = main.RotateInput + (main:ScreenTranslationToAngle(delta) * TOUCH_SENSITIVTY)
+					end
+					lastPos = input.Position
+				end
+			else
+				panBeginLook, startPos, lastPos, main.UserPanningTheCamera = nil, nil, nil, false
+			end
+			if NumUnsunkTouches == 2 then
+				local unsunkTouches = {}
+				for touch, wasSunk in pairs(fingerTouches) do
+					if not wasSunk then table.insert(unsunkTouches, touch) end
+				end
+				if #unsunkTouches == 2 then
+					local difference = (unsunkTouches[1].Position - unsunkTouches[2].Position).magnitude
+					if StartingDiff and pinchBeginZoom then
+						local scale = clamp(0.1, 10, difference / math_max(0.01, StartingDiff))
+						if main.ZoomEnabled then
+							main:ZoomCamera(pinchBeginZoom / scale)
+							main:PlayTick()
+						end
+					else
+						StartingDiff = difference
+						pinchBeginZoom = main:GetCameraActualZoom()
+					end
+				end
+			else
+				StartingDiff, pinchBeginZoom = nil, nil
+			end
+		end
+
+		local function OnTouchEnded(input)
+			if fingerTouches[input] == false then
+				if NumUnsunkTouches == 1 then
+					panBeginLook, startPos, lastPos = nil, nil, nil
+				elseif NumUnsunkTouches == 2 then
+					StartingDiff, pinchBeginZoom = nil, nil
+				end
+			end
+			if fingerTouches[input] == false then NumUnsunkTouches -= 1 end
+			fingerTouches[input], flaggedDynamic[input] = nil, nil
+		end
+
+		local function OnMousePanButtonPressed(input, processed)
+			if processed then return end
+			main:UpdateMouseBehavior()
+			panBeginLook = panBeginLook or main:GetCameraLook()
+			startPos = startPos or input.Position
+			lastPos = lastPos or startPos
+			main.UserPanningTheCamera = true
+		end
+
+		local function OnMousePanButtonReleased()
+			main:UpdateMouseBehavior()
+			if not (isRightMouseDown or isMiddleMouseDown) then
+				panBeginLook, startPos, lastPos, main.UserPanningTheCamera = nil, nil, nil, false
+			end
+		end
+
+		local function OnMouseMoved(input)
+			local inputDelta = Vector2_new(input.Delta.X, input.Delta.Y * getYInvert())
+			if startPos and lastPos and panBeginLook then
+				local currPos = lastPos + input.Delta
+				if main.PanEnabled then
+					main.RotateInput = main.RotateInput + (main:MouseTranslationToAngle(inputDelta) * MOUSE_SENSITIVITY)
+				end
+				lastPos = currPos
+			elseif (main:IsInFirstPerson() or main.PartSubjectHack) and main.PanEnabled then
+				main.RotateInput = main.RotateInput + (main:MouseTranslationToAngle(inputDelta) * MOUSE_SENSITIVITY)
+			end
+		end
+
+		local function OnMouseWheel(input, processed)
+			if not processed and main.ZoomEnabled then
+				main:ZoomCameraBy(clamp(-1, 1, input.Position.Z))
+			end
+		end
+
+		local eight2Pi = math_pi / 4
+		local function rotateVectorByAngleAndRound(camLook, rotateAngle, roundAmount)
+			if camLook ~= ZERO_VECTOR3 then
+				camLook = camLook.unit
+				local currAngle = math_atan2(camLook.z, camLook.x)
+				local newAngle = math_floor((currAngle + rotateAngle) / roundAmount + 0.5) * roundAmount
+				return newAngle - currAngle
+			end
+			return 0
+		end
+
+		local function OnKeyDown(input, processed)
+			if processed then return end
+			if main.ZoomEnabled then
+				if input.KeyCode == Enum.KeyCode.I then
+					main:ZoomCameraBy(1)
+				elseif input.KeyCode == Enum.KeyCode.O then
+					main:ZoomCameraBy(-1)
+				end
+			end
+			if panBeginLook == nil and main.KeyPanEnabled then
+				if input.KeyCode == Enum.KeyCode.Left then
+					main.TurningLeft = true
+				elseif input.KeyCode == Enum.KeyCode.Right then
+					main.TurningRight = true
+				elseif input.KeyCode == Enum.KeyCode.Comma then
+					local angle = rotateVectorByAngleAndRound(main:GetCameraLook() * XZ_VECTOR, -eight2Pi * (3 / 4), eight2Pi)
+					if angle ~= 0 then
+						main.RotateInput = main.RotateInput + Vector2_new(angle, 0)
+						main.LastUserPanCamera = tick()
+						main.LastCameraTransform = nil
+					end
+					main:PlayTick()
+				elseif input.KeyCode == Enum.KeyCode.Period then
+					local angle = rotateVectorByAngleAndRound(main:GetCameraLook() * XZ_VECTOR, eight2Pi * (3 / 4), eight2Pi)
+					if angle ~= 0 then
+						main.RotateInput = main.RotateInput + Vector2_new(angle, 0)
+						main.LastUserPanCamera = tick()
+						main.LastCameraTransform = nil
+					end
+					main:PlayTick()
+				elseif input.KeyCode == Enum.KeyCode.PageUp then
+					main.RotateInput = main.RotateInput + Vector2_new(0, math_pi / 12)
+					main.LastCameraTransform = nil
+					main:PlayTick()
+				elseif input.KeyCode == Enum.KeyCode.PageDown then
+					main.RotateInput = main.RotateInput + Vector2_new(0, -math_pi / 12)
+					main.LastCameraTransform = nil
+					main:PlayTick()
+				end
+			end
+		end
+
+		local function OnKeyUp(input)
+			if input.KeyCode == Enum.KeyCode.Left then
+				main.TurningLeft = false
+			elseif input.KeyCode == Enum.KeyCode.Right then
+				main.TurningRight = false
+			end
+		end
+
+		local lastThumbstickRotate = nil
+		local numOfSeconds = 0.7
+		local currentSpeed = 0
+		local maxSpeed = 6
+		local lastThumbstickPos = ZERO_VECTOR2
+		local ySensitivity = 0.65
+		local lastVelocity = nil
+
+		function main:UpdateGamepad()
+			local gamepadPan = main.GamepadPanningCamera
+			if gamepadPan then
+				gamepadPan = gamepadLinearToCurve(gamepadPan)
+				local currentTime = tick()
+				if gamepadPan.X ~= 0 or gamepadPan.Y ~= 0 then
+					main.userPanningTheCamera = true
+				elseif gamepadPan == ZERO_VECTOR2 then
+					lastThumbstickRotate = nil
+					if lastThumbstickPos == ZERO_VECTOR2 then currentSpeed = 0 end
+				end
+				local finalConstant = 0
+				if lastThumbstickRotate then
+					local elapsed = (currentTime - lastThumbstickRotate) * 10
+					currentSpeed = math_min(maxSpeed, currentSpeed + (maxSpeed * ((elapsed * elapsed) / numOfSeconds)))
+					if lastVelocity then
+						local velocity = (gamepadPan - lastThumbstickPos) / (currentTime - lastThumbstickRotate)
+						local velocityDeltaMag = (velocity - lastVelocity).magnitude
+						if velocityDeltaMag > 12 then
+							currentSpeed = math_min(maxSpeed, currentSpeed * (20 / velocityDeltaMag))
+						end
+					end
+					local sens = GameSettings and GameSettings.GamepadCameraSensitivity or 1
+					finalConstant = sens * currentSpeed
+					lastVelocity = (gamepadPan - lastThumbstickPos) / (currentTime - lastThumbstickRotate)
+				end
+				lastThumbstickPos = gamepadPan
+				lastThumbstickRotate = currentTime
+				return Vector2_new(gamepadPan.X * finalConstant, gamepadPan.Y * finalConstant * ySensitivity * getYInvert())
+			end
+			return ZERO_VECTOR2
+		end
+
+		local InputEvents = {}
+		local function resetInputStates()
+			isRightMouseDown, isMiddleMouseDown = false, false
+			OnMousePanButtonReleased()
+			if UserInputService.TouchEnabled then
+				fingerTouches = {}
+				panBeginLook, startPos, lastPos, main.UserPanningTheCamera = nil, nil, nil, false
+				StartingDiff, pinchBeginZoom, NumUnsunkTouches = nil, nil, 0
+			end
+		end
+
+		local function getGamepadPan(_, state, input)
+			if input.UserInputType == main.activeGamepad and input.KeyCode == Enum.KeyCode.Thumbstick2 then
+				if state == Enum.UserInputState.Cancel then
+					main.GamepadPanningCamera = ZERO_VECTOR2
+					return
+				end
+				local inputVector = Vector2_new(input.Position.X, -input.Position.Y)
+				main.GamepadPanningCamera = inputVector.magnitude > THUMBSTICK_DEADZONE and inputVector or ZERO_VECTOR2
+			end
+		end
+
+		local function doGamepadZoom(_, state, input)
+			if input.UserInputType == main.activeGamepad and input.KeyCode == Enum.KeyCode.ButtonR3 and state == Enum.UserInputState.Begin then
+				if main.ZoomEnabled then
+					main:ZoomCamera(main:GetCameraZoom() > 0.5 and 0 or 10)
+				end
+			end
+		end
+
+		local function assignActivateGamepad()
+			local connectedGamepads = UserInputService:GetConnectedGamepads()
+			main.activeGamepad = nil
+			for _, gp in ipairs(connectedGamepads) do
+				if not main.activeGamepad or gp.Value < main.activeGamepad.Value then
+					main.activeGamepad = gp
+				end
+			end
+			if not main.activeGamepad then
+				main.activeGamepad = Enum.UserInputType.Gamepad1
+			end
+		end
+
+		local inputPassCmds = {
+			ZoomIn = Enum.KeyCode.I,
+			ZoomOut = Enum.KeyCode.O,
+			RotateUp = Enum.KeyCode.PageUp,
+			RotateDown = Enum.KeyCode.PageDown,
+		}
+		local function onInputPassed(command)
+			local passKey = inputPassCmds[command]
+			if passKey then OnKeyDown({ KeyCode = passKey }, false) end
+		end
+
+		function main:ConnectInputEvents()
+			main.RotateInput = ZERO_VECTOR2
+			main.activeGamepad = nil
+
+			InputEvents.InputBegan = UserInputService.InputBegan:Connect(function(input, processed)
+				if input.UserInputType == Enum.UserInputType.Touch then OnTouchBegan(input, processed)
+				elseif input.UserInputType == Enum.UserInputType.MouseButton2 then
+					if not processed then isRightMouseDown = true; OnMousePanButtonPressed(input, processed) end
+				elseif input.UserInputType == Enum.UserInputType.MouseButton3 then
+					if not processed then isMiddleMouseDown = true; OnMousePanButtonPressed(input, processed) end
+				elseif input.UserInputType == Enum.UserInputType.Keyboard then
+					OnKeyDown(input, processed)
+				end
+			end)
+
+			InputEvents.InputChanged = UserInputService.InputChanged:Connect(function(input, processed)
+				if input.UserInputType == Enum.UserInputType.Touch then OnTouchChanged(input, processed)
+				elseif input.UserInputType == Enum.UserInputType.MouseMovement then OnMouseMoved(input)
+				elseif input.UserInputType == Enum.UserInputType.MouseWheel then OnMouseWheel(input, processed)
+				end
+			end)
+
+			InputEvents.InputEnded = UserInputService.InputEnded:Connect(function(input)
+				if input.UserInputType == Enum.UserInputType.Touch then OnTouchEnded(input)
+				elseif input.UserInputType == Enum.UserInputType.MouseButton2 then isRightMouseDown = false; OnMousePanButtonReleased()
+				elseif input.UserInputType == Enum.UserInputType.MouseButton3 then isMiddleMouseDown = false; OnMousePanButtonReleased()
+				elseif input.UserInputType == Enum.UserInputType.Keyboard then OnKeyUp(input)
+				end
+			end)
+
+			InputEvents.MenuOpened = GuiService.MenuOpened:Connect(resetInputStates)
+			InputEvents.GamepadConnected = UserInputService.GamepadConnected:Connect(function()
+				if not main.activeGamepad then assignActivateGamepad() end
+			end)
+			InputEvents.GamepadDisconnected = UserInputService.GamepadDisconnected:Connect(function(gp)
+				if main.activeGamepad == gp then main.activeGamepad = nil; assignActivateGamepad() end
+			end)
+			if passCameraEvent then
+				InputEvents.InputPassed = passCameraEvent.Event:Connect(onInputPassed)
+			end
+
+			ContextActionService:BindAction("RootCamGamepadPan", getGamepadPan, false, Enum.KeyCode.Thumbstick2)
+			ContextActionService:BindAction("RootCamGamepadZoom", doGamepadZoom, false, Enum.KeyCode.ButtonR3)
+			assignActivateGamepad()
+			self:UpdateMouseBehavior()
+		end
+
+		function main:DisconnectInputEvents()
+			for k, conn in pairs(InputEvents) do
+				conn:Disconnect()
+				InputEvents[k] = nil
+			end
+			pcall(function()
+				ContextActionService:UnbindAction("RootCamGamepadPan")
+				ContextActionService:UnbindAction("RootCamGamepadZoom")
+			end)
+			main.TurningLeft, main.TurningRight = false, false
+			main.LastCameraTransform, main.UserPanningTheCamera = nil, false
+			main.RotateInput, main.GamepadPanningCamera = ZERO_VECTOR2, ZERO_VECTOR2
+			startPos, lastPos, panBeginLook = nil, nil, nil
+			isRightMouseDown, isMiddleMouseDown = false, false
+			fingerTouches, NumUnsunkTouches = {}, 0
+			StartingDiff, pinchBeginZoom = nil, nil
+			if UserInputService.MouseBehavior ~= Enum.MouseBehavior.LockCenter then
+				UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+			end
+		end
+
+		function main:SetEnabled(newState)
+			if newState ~= self.Enabled then
+				self.Enabled = newState
+				if self.Enabled then self:ConnectInputEvents() else self:DisconnectInputEvents() end
+			end
+		end
+
+		local function OnPlayerAdded(player)
+			player.Changed:Connect(function(prop)
+				if main.Enabled and (prop == "CameraMode" or prop == "CameraMaxZoomDistance" or prop == "CameraMinZoomDistance") then
+					main:ZoomCameraFixedBy(0)
+				end
+			end)
+
+			local function OnCharacterAdded(newCharacter)
+				local hum = findPlayerHumanoid(player)
+				local start = tick()
+				while tick() - start < 0.3 and (hum == nil or hum:FindFirstChild("Torso") == nil) do
+					task.wait()
+					hum = findPlayerHumanoid(player)
+				end
+				local torso = hum and hum:FindFirstChild("Torso")
+				if hum and torso and player.Character == newCharacter then
+					local newDesiredLook = (torso.CFrame.lookVector - Vector3_new(0, 0.23, 0)).unit
+					local horizontalShift = findAngleBetweenXZVectors(newDesiredLook, main:GetCameraLook())
+					local vertShift = math_asin(main:GetCameraLook().y) - math_asin(newDesiredLook.y)
+					main.RotateInput = Vector2_new(IsFinite(horizontalShift) and horizontalShift or 0, IsFinite(vertShift) and vertShift or 0)
+					main.LastCameraTransform = nil
+				end
+				task.wait()
+				main:ZoomCamera(main.DefaultZoom)
+			end
+
+			player.CharacterAdded:Connect(function(character)
+				if main.Enabled or SetCameraOnSpawn then
+					OnCharacterAdded(character)
+					SetCameraOnSpawn = false
+				end
+			end)
+			if player.Character then
+				task.spawn(OnCharacterAdded, player.Character)
+			end
+		end
+
+		if localPlayer then OnPlayerAdded(localPlayer) end
+
+		local tweenSpeed = math_rad(0)
+		local timeBeforeAutoRotate = 2
+		local lastUpdate = tick()
+		main.LastUserPanCamera = lastUpdate
+
+		function main:Update()
+			local now = tick()
+			local userPanningTheCamera = (self.UserPanningTheCamera == true)
+			local camera = workspace.CurrentCamera
+			local hum = self:GetHumanoid()
+			local cameraSubject = camera and camera.CameraSubject
+			local isInVehicle = cameraSubject and cameraSubject:IsA("VehicleSeat")
+			local isOnASkateboard = cameraSubject and cameraSubject:IsA("SkateboardPlatform")
+
+			if isInVehicle and cameraSubject.Occupant == hum then
+				cameraSubject = hum
+				camera.CameraSubject = hum
+				isInVehicle = false
+			end
+
+			if lastUpdate == nil or (now - lastUpdate) > 1 then
+				self.LastCameraTransform = nil
+			end
+
+			if lastUpdate then
+				local gamepadRotation = self:UpdateGamepad()
+				local delta = math_min(0.1, now - lastUpdate)
+				if gamepadRotation ~= ZERO_VECTOR2 then
+					userPanningTheCamera = true
+					self.RotateInput = self.RotateInput + (gamepadRotation * delta)
+				end
+				local angle = 0
+				if not (isInVehicle or isOnASkateboard) then
+					angle = angle + (self.TurningLeft and -120 or 0) + (self.TurningRight and 120 or 0)
+				end
+				if angle ~= 0 then
+					self.RotateInput = self.RotateInput + Vector2_new(math_rad(angle * delta), 0)
+					userPanningTheCamera = true
+				end
+			end
+
+			if userPanningTheCamera then
+				tweenSpeed = 0
+				self.LastUserPanCamera = now
+			end
+
+			local subjectPosition = self:GetSubjectPosition()
+			if subjectPosition and camera then
+				local zoom = math_max(0.25, self:GetCameraZoom())
+				local okFollow, followCam = pcall(function() return TeleportService:GetTeleportSetting("FollowCamera") end)
+				if okFollow and followCam and self.LastCameraTransform and not self:IsInFirstPerson() then
+					local lastVec = -(self.LastCameraTransform.p - subjectPosition)
+					local y = findAngleBetweenXZVectors(lastVec, self:GetCameraLook())
+					if IsFinite(y) and math_abs(y) > 0.0001 then
+						self.RotateInput = self.RotateInput + Vector2_new(y, 0)
+					end
+				end
+
+				camera.Focus = CFrame_new(subjectPosition)
+				local newLookVector = self:RotateCamera(self:GetCameraLook(), self.RotateInput)
+				self.RotateInput = ZERO_VECTOR2
+
+				if self.LastZoom ~= zoom then
+					self.LastZoom = zoom
+					if camera.CameraSubject and camera.CameraSubject:IsA("Humanoid") then
+						newLookVector = (newLookVector * XZ_VECTOR).Unit
+						local upY = -math_min(6, zoom / 40)
+						newLookVector = (newLookVector + (UP_VECTOR * upY)).Unit
+					end
+				end
+
+				local newCF = CFrame_new(subjectPosition - (zoom * newLookVector), subjectPosition)
+				camera.CFrame = camera.CFrame:Lerp(newCF, 0.8)
+				self.LastCameraTransform = camera.CFrame
+			end
+
+			lastUpdate = now
+		end
+
+		if GameSettings then
+			pcall(function()
+				GameSettings:SetCameraYInvertVisible()
+				GameSettings:SetGamepadCameraSensitivityVisible()
+			end)
+		end
+	end
+
+	-- PopperCam submodule
+	local popper = {}
+	do
+		local PlayerCharacters = {}
+		local VehicleParts = {}
+		local LastPopAmount = 0
+		local LastZoomLevel = 0
+
+		local function OnCharacterAdded(player, character)
+			PlayerCharacters[player] = character
+		end
+		local function OnPlayerAdded(player)
+			if player:IsA("Player") then
+				player.CharacterAdded:Connect(function(character) OnCharacterAdded(player, character) end)
+				if player.Character then OnCharacterAdded(player, player.Character) end
+			end
+		end
+		local function OnPlayerRemoving(player)
+			PlayerCharacters[player] = nil
+		end
+
+		Players.PlayerAdded:Connect(OnPlayerAdded)
+		Players.PlayerRemoving:Connect(OnPlayerRemoving)
+		for _, player in ipairs(Players:GetPlayers()) do OnPlayerAdded(player) end
+
+		function popper:Update()
+			if not POPPER_ENABLED then return end
+			local cam = workspace.CurrentCamera
+			if not cam or cam.CameraType.Name == "Fixed" then return end
+
+			local cameraCFrame = cam.CFrame
+			local focusPoint = cam.Focus.p
+			local ignoreList = {}
+			for _, character in pairs(PlayerCharacters) do
+				if character then ignoreList[#ignoreList + 1] = character end
+			end
+			for i = 1, #VehicleParts do
+				ignoreList[#ignoreList + 1] = VehicleParts[i]
+			end
+
+			local ok, largest = pcall(function() return cam:GetLargestCutoffDistance(ignoreList) end)
+			if not ok or typeof(largest) ~= "number" then return end
+
+			local zoomLevel = (cameraCFrame.p - focusPoint).Magnitude
+			if math_abs(zoomLevel - LastZoomLevel) > 0.001 then
+				LastPopAmount = 0
+			end
+
+			local popAmount = largest
+			if LastPopAmount > popAmount then
+				popAmount = LastPopAmount
+			end
+
+			if popAmount > 0 then
+				cam.CFrame = cameraCFrame + (cameraCFrame.lookVector * popAmount)
+				LastPopAmount = math_max(0, popAmount - POP_RESTORE_RATE)
+			end
+
+			LastZoomLevel = zoomLevel
+		end
+	end
+
+	local cameraSubjectChangedConn = nil
+	local cameraUpdatedConn = nil
+	local initialized = false
+
+	local function onCameraSubjectChanged()
+		local currentCamera = workspace.CurrentCamera
+		if currentCamera then
+			opacity:SetSubject(currentCamera.CameraSubject)
+		end
+	end
+
+	local function onNewCamera()
+		local currentCamera = workspace.CurrentCamera
+		if currentCamera then
+			if cameraSubjectChangedConn then
+				cameraSubjectChangedConn:Disconnect()
+			end
+			cameraSubjectChangedConn = currentCamera:GetPropertyChangedSignal("CameraSubject"):Connect(onCameraSubjectChanged)
+			onCameraSubjectChanged()
+		end
+	end
+
+	local function update()
+		main:Update()
+		popper:Update()
+		opacity:Update()
+		pcall(function() RunService:UnbindFromRenderStep("cameraRenderUpdate") end)
+	end
+
+	function retroCamera.Init()
+		if initialized then return end
+		initialized = true
+
+		cameraUpdatedConn = workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(onNewCamera)
+		onNewCamera()
+
+		main:SetEnabled(true)
+		opacity:SetEnabled(true)
+
+		pcall(function() RunService:UnbindFromRenderStep("RetroCamera") end)
+		RunService:BindToRenderStep("RetroCamera", 250, update)
+
+		if type(TARGET_FRAMERATE) == "number" and TARGET_FRAMERATE > 0 then
+			task.spawn(function()
+				while initialized do
+					RunService.RenderStepped:Wait()
+					local Tick = tick()
+					RunService.Heartbeat:Wait()
+					repeat until Tick + 1 / TARGET_FRAMERATE < tick()
+				end
+			end)
+		end
+	end
+
+	function retroCamera:Destroy()
+		if not initialized then return end
+		initialized = false
+		if cameraSubjectChangedConn then cameraSubjectChangedConn:Disconnect(); cameraSubjectChangedConn = nil end
+		if cameraUpdatedConn then cameraUpdatedConn:Disconnect(); cameraUpdatedConn = nil end
+		main:SetEnabled(false)
+		opacity:SetEnabled(false)
+		pcall(function() RunService:UnbindFromRenderStep("RetroCamera") end)
+	end
+
+	retroCamera.main = main
+	retroCamera.opacity = opacity
+	retroCamera.popper = popper
+end
+
+retroCamera.Init()
+
+-- {{ Classic Sun Lens Flare }}
+do
+	local lenses = {
+		{ Color = Color3.fromRGB(200, 255, 200), Radius = 1.20, Distance = 0.100 },
+		{ Color = Color3.fromRGB(  0, 255,   0), Radius = 0.50, Distance = 0.200 },
+		{ Color = Color3.fromRGB(255,   0,   0), Radius = 0.30, Distance = 0.225 },
+		{ Color = Color3.fromRGB(255, 170,   0), Radius = 1.50, Distance = 0.250 },
+		{ Color = Color3.fromRGB(255, 170,   0), Radius = 3.00, Distance = 0.250 },
+		{ Color = Color3.fromRGB(  0, 255,   0), Radius = 0.50, Distance = 0.300 },
+		{ Color = Color3.fromRGB(  0, 255,   0), Radius = 0.20, Distance = 0.600 },
+		{ Color = Color3.fromRGB(  0, 255,   0), Radius = 0.40, Distance = 0.650 },
+		{ Color = Color3.fromRGB(255,   0,   0), Radius = 0.20, Distance = 0.780 },
+		{ Color = Color3.fromRGB(  0, 255,   0), Radius = 0.25, Distance = 0.900 },
+		{ Color = Color3.fromRGB( 23,  17,   0), Radius = 0.15, Distance = 1.200 },
+		{ Color = Color3.fromRGB( 23,  17,   0), Radius = 0.15, Distance = 1.500 },
+	}
+
+	local function getOrCreateFlareNode(cam)
+		local node = cam:FindFirstChild("LensFlareNode")
+		if not node then
+			node = Instance.new("Part")
+			node.Name = "LensFlareNode"
+			node.Transparency = 1
+			node.Anchored = true
+			node.CanCollide = false
+			node.Locked = true
+		end
+		return node
+	end
+
+	local function projectRay(ray, length)
+		return Ray.new(ray.Origin, ray.Direction.Unit * length)
+	end
+
+	local function computeSunOcclusion(cam, sunPos)
+		local cf = cam.CFrame
+		if sunPos:Dot(cf.LookVector) > 0 then
+			local sunView = cam:WorldToViewportPoint(cf.Position + sunPos)
+			local visibility = 0
+			local total = 0
+
+			for dx = -1, 1 do
+				for dy = -1, 1 do
+					local posX = math.floor(sunView.X + dx * 15)
+					local posY = math.floor(sunView.Y + dy * 15)
+
+					local sunRay = cam:ViewportPointToRay(posX, posY)
+					sunRay = projectRay(sunRay, 5000)
+
+					local hit = workspace:FindPartOnRay(sunRay, cam)
+					if not hit then
+						visibility += 1
+					end
+					total += 1
+				end
+			end
+
+			visibility /= total
+			return (1 - visibility), sunView
+		end
+		return 0
+	end
+
+	local function asVector2(v3, ...)
+		return Vector2.new(v3.X, v3.Y), ...
+	end
+
+	local function updateLensFlare()
+		local cam = workspace.CurrentCamera
+		if not cam then return end
+
+		local lensFlareNode = getOrCreateFlareNode(cam)
+		if not LENS_FLARE_ENABLED then
+			lensFlareNode.Parent = nil
+			return
+		end
+
+		local vpSize = cam.ViewportSize
+		local sunDir = Lighting:GetSunDirection()
+		local sunWP = sunDir * 10e6
+		local sunSP, inView = asVector2(cam:WorldToViewportPoint(sunWP))
+		local occlusion = inView and computeSunOcclusion(cam, sunDir) or 1
+
+		if occlusion < 1 and sunDir.Y > -0.1 then
+			local invSunSP = vpSize - sunSP
+
+			for i, lense in ipairs(lenses) do
+				local radius = lense.Radius / 12
+
+				if not lense.Beam then
+					local a0 = Instance.new("Attachment")
+					lense.A0 = a0
+					a0.Name = i .. "_A0"
+					a0.Parent = lensFlareNode
+
+					local a1 = Instance.new("Attachment")
+					lense.A1 = a1
+					a1.Name = i .. "_A1"
+					a1.Parent = lensFlareNode
+
+					local beam = Instance.new("Beam")
+					lense.Beam = beam
+					beam.Name = tostring(i)
+					beam.Color = ColorSequence.new(lense.Color)
+					beam.Width0 = radius
+					beam.Width1 = radius
+					beam.TextureSpeed = 0
+					beam.Transparency = NumberSequence.new(0.9)
+					beam.LightEmission = 1
+					beam.Texture = "rbxasset://sky/lensflare.jpg"
+					beam.Attachment0 = a0
+					beam.Attachment1 = a1
+					beam.Parent = lensFlareNode
+				end
+
+				local lenseSP = invSunSP:Lerp(sunSP, lense.Distance)
+				local lenseWP = cam:ViewportPointToRay(lenseSP.X, lenseSP.Y, 1).Origin
+				local lenseCF = CFrame.new(lenseWP, lenseWP - sunDir)
+
+				lense.A0.CFrame = lenseCF * CFrame.new(-radius / 2, 0, 0)
+				lense.A1.CFrame = lenseCF * CFrame.new(radius / 2, 0, 0)
+			end
+
+			lensFlareNode.Parent = cam
+			return
+		end
+
+		lensFlareNode.Parent = nil
+	end
+
+	pcall(function()
+		RunService:UnbindFromRenderStep("LensFlareUpdate")
+	end)
+	RunService:BindToRenderStep("LensFlareUpdate", 1000, updateLensFlare)
+end
+
+-- {{ Classic HUD }}
+for _, kind in ipairs({"Health", "Backpack", "PlayerList"}) do
+	pcall(StarterGui.SetCoreGuiEnabled, StarterGui, Enum.CoreGuiType[kind], false)
+end
+
+local function clearCoreTopbar()
+	pcall(function()
+		local topbarApp = CoreGui:FindFirstChild("TopBarApp")
+		if topbarApp then
+			topbarApp:Destroy()
+		end
+	end)
+	pcall(function()
+		for _, desc in ipairs(CoreGui:GetDescendants()) do
+			if desc.Name == "TopBarApp" or desc.Name == "TopBar" then
+				if desc:IsA("GuiObject") then
+					desc.Visible = false
+				end
+				desc:Destroy()
+			end
+		end
+	end)
+end
+
+local guiParent
+if Testing then
+	guiParent = localPlayer:WaitForChild("PlayerGui")
+else
+	clearCoreTopbar()
+	guiParent = CoreGui
+end
+
+local function removeExistingHud(container)
+	if not container then return end
+	pcall(function()
+		local existing = container:FindFirstChild("RetroHUD")
+		if existing then
+			existing:Destroy()
+		end
+	end)
+end
+
+removeExistingHud(guiParent)
+pcall(function()
+	removeExistingHud(localPlayer and localPlayer:FindFirstChild("PlayerGui"))
+end)
+if gethui then
+	pcall(function()
+		removeExistingHud(gethui())
+	end)
+end
+
+local hud = Instance.new("ScreenGui")
+hud.Name = "RetroHUD"
+hud.IgnoreGuiInset = true
+hud.ResetOnSpawn = false
+
+local attached = false
+if not Testing then
+	attached = pcall(function()
+		hud.Parent = CoreGui
+	end)
+end
+if not attached then
+	hud.Parent = Testing and guiParent or localPlayer:WaitForChild("PlayerGui")
+end
+
+local function new(class, parent, props)
+	local obj = Instance.new(class)
+	if obj:IsA("GuiObject") then obj.BorderSizePixel = 0 end
+	for key, value in pairs(props) do
+		obj[key] = value
+	end
+	obj.Parent = parent
+	return obj
+end
+
+-- HUD laid out from a 720p 2009 reference
+local FONT = Font.new("rbxasset://fonts/families/ComicNeueAngular.json")
+local BOLD = Font.new("rbxasset://fonts/families/ComicNeueAngular.json", Enum.FontWeight.Bold)
+local GREY = Color3.fromRGB(163, 162, 165)
+local camera = workspace.CurrentCamera
+local UI_SCALE = math.max(1, camera.ViewportSize.Y / 720) -- set to 1 for tiny, fixed-pixel UI
+
+local function panel(props)
+	local frame = new("Frame", hud, props)
+	new("UIScale", frame, { Scale = UI_SCALE })
+	return frame
+end
+
+local function text(class, parent, props)
+	props.FontFace = props.FontFace or FONT
+	props.TextColor3 = props.TextColor3 or Color3.new(1, 1, 1)
+	props.BackgroundTransparency = props.BackgroundTransparency or 1
+	return new(class, parent, props)
+end
+
+-- top-left menu bar (sits under Roblox's own buttons)
+local menu = panel({
+	Size = UDim2.fromOffset(468, 20), BackgroundColor3 = GREY, BackgroundTransparency = 0.45,
+})
+local function menuButton(value, x, width, enabled)
+	return text("TextButton", menu, {
+		Position = UDim2.fromOffset(x, 0), Size = UDim2.fromOffset(width, 20),
+		Text = value, TextSize = 15, Active = enabled, AutoButtonColor = false,
+		TextColor3 = enabled and Color3.fromRGB(40, 40, 40) or Color3.fromRGB(125, 125, 125),
+		TextXAlignment = Enum.TextXAlignment.Left,
+	})
+end
+
+menuButton("Tools", 10, 80, false)
+menuButton("Insert", 104, 80, false)
+local fullscreenButton = menuButton("x Fullscreen", 196, 90, true)
+menuButton("Help...", 290, 80, true)
+local exitButton = menuButton("Exit", 394, 60, true)
+
+fullscreenButton.Activated:Connect(function()
+	local wasOn = fullscreenButton.Text == "x Fullscreen"
+	fullscreenButton.Text = wasOn and "Fullscreen" or "x Fullscreen"
+	-- only some executors are allowed to change the window itself
+	pcall(function() game:GetService("GuiService"):ToggleFullscreen() end)
+end)
+pcall(function()
+	local inFullscreen = UserSettings():GetService("UserGameSettings"):InFullScreen()
+	fullscreenButton.Text = inFullscreen and "x Fullscreen" or "Fullscreen"
+end)
+
+exitButton.Activated:Connect(function()
+	localPlayer:Kick("You have left the game.")
+end)
+
+-- health: thin bar with a blue label
+local health = panel({
+	AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(1, -60 * UI_SCALE, 0.34, 0),
+	Size = UDim2.fromOffset(60, 115), BackgroundTransparency = 1,
+})
+local back = new("Frame", health, {
+	Position = UDim2.fromOffset(26, 0), Size = UDim2.fromOffset(8, 90),
+	BackgroundColor3 = Color3.fromRGB(170, 0, 0),
+})
+local fill = new("Frame", back, {
+	AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1),
+	Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.fromRGB(138, 220, 30),
+})
+text("TextLabel", health, {
+	Position = UDim2.fromOffset(0, 93), Size = UDim2.fromOffset(60, 20),
+	Text = "Health", TextSize = 19, FontFace = BOLD, TextColor3 = Color3.fromRGB(30, 30, 200),
+})
+
+-- hotbar: bottom-left, grows with the number of tools
+local bar = panel({
+	AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1),
+	Size = UDim2.fromOffset(0, 86), AutomaticSize = Enum.AutomaticSize.X,
+	BackgroundColor3 = GREY, BackgroundTransparency = 0.45,
+})
+new("UIListLayout", bar, {
+	FillDirection = Enum.FillDirection.Horizontal, SortOrder = Enum.SortOrder.LayoutOrder,
+})
+
+local order, buttons = {}, {}
+
+local function refreshTools()
+	local backpack = localPlayer:FindFirstChildOfClass("Backpack")
+	local char = localPlayer.Character
+	local owned = {}
+	for _, container in ipairs({backpack or false, char or false}) do
+		if container then
+			for _, tool in ipairs(container:GetChildren()) do
+				if tool:IsA("Tool") then
+					owned[tool] = true
+					if not table.find(order, tool) then table.insert(order, tool) end
+				end
+			end
+		end
+	end
+	for i = #order, 1, -1 do
+		if not owned[order[i]] then table.remove(order, i) end
+	end
+end
+
+local function equip(index)
+	local tool = order[index]
+	local char = localPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not tool or not hum or hum.Health <= 0 then return end
+	local wasHeld = tool.Parent == char
+	hum:UnequipTools()
+	if not wasHeld then hum:EquipTool(tool) end
+end
+
+local function drawTools()
+	for i = 1, 10 do
+		local tool = order[i]
+		local button = buttons[i]
+		if not button then
+			button = text("TextButton", bar, {
+				LayoutOrder = i, Size = UDim2.fromOffset(86, 86),
+				TextSize = 15, TextWrapped = true,
+			})
+			new("UIStroke", button, { ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Thickness = 1 })
+			new("ImageLabel", button, {
+				Name = "Icon", BackgroundTransparency = 1,
+				Position = UDim2.fromOffset(13, 10), Size = UDim2.fromOffset(60, 60),
+			})
+			text("TextLabel", button, {
+				Position = UDim2.fromOffset(2, 66), Size = UDim2.fromOffset(16, 18),
+				Text = tostring(i % 10), TextSize = 17,
+				BackgroundColor3 = Color3.fromRGB(200, 200, 200), BackgroundTransparency = 0.3,
+			})
+			button.Activated:Connect(function() equip(i) end)
+			buttons[i] = button
+		end
+		button.Visible = tool ~= nil
+		if tool then
+			local held = tool.Parent == localPlayer.Character
+			button.Icon.Image = tool.TextureId
+			button.Text = tool.TextureId == "" and tool.Name or ""
+			button.UIStroke.Color = held and Color3.fromRGB(90, 220, 90) or GREY
+			button.UIStroke.Transparency = held and 0 or 0.6
+		end
+	end
+end
+
+local KEYS = { "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Zero" }
+UIS.InputBegan:Connect(function(input, processed)
+	if processed or not hud.Parent then return end
+	local index = table.find(KEYS, input.KeyCode.Name)
+	if index then equip(index) end
+end)
+
+-- player list
+local board = panel({
+	AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -10, 0, 10),
+	Size = UDim2.fromOffset(210, 0), AutomaticSize = Enum.AutomaticSize.Y,
+	BackgroundColor3 = GREY, BackgroundTransparency = 0.45,
+})
+new("UIListLayout", board, { SortOrder = Enum.SortOrder.LayoutOrder })
+
+local function drawBoard()
+	for _, child in ipairs(board:GetChildren()) do
+		if child:IsA("TextLabel") then child:Destroy() end
+	end
+	local function row(value, i, color)
+		text("TextLabel", board, {
+			LayoutOrder = i, Size = UDim2.new(1, 0, 0, 31), Text = value,
+			TextSize = 20, TextColor3 = color, TextXAlignment = Enum.TextXAlignment.Left,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+		})
+	end
+	row("Player List", 0, Color3.new(1, 1, 1))
+	for i, plr in ipairs(Players:GetPlayers()) do
+		local value = plr.Name
+		local stats = plr:FindFirstChild("leaderstats")
+		if stats then
+			for _, stat in ipairs(stats:GetChildren()) do
+				if stat:IsA("ValueBase") then
+					value ..= "  " .. stat.Name .. ": " .. tostring(stat.Value)
+				end
+			end
+		end
+		row(value, i, plr == localPlayer and Color3.fromRGB(40, 127, 40) or Color3.new(1, 1, 1))
+	end
+end
+
+-- bottom-right camera buttons: tilt and zoom
+local pad = panel({
+	AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -8, 1, -8),
+	Size = UDim2.fromOffset(48, 48), BackgroundTransparency = 1,
+})
+
+local function zoom(factor)
+	local cam = workspace.CurrentCamera
+	if not cam then return end
+	local distance = (cam.CFrame.Position - cam.Focus.Position).Magnitude
+	local minZoom, maxZoom = localPlayer.CameraMinZoomDistance, localPlayer.CameraMaxZoomDistance
+	local target = math.clamp(distance * factor, minZoom, maxZoom)
+	localPlayer.CameraMaxZoomDistance = target
+	localPlayer.CameraMinZoomDistance = target
+	task.wait(0.1)
+	localPlayer.CameraMaxZoomDistance = maxZoom
+	localPlayer.CameraMinZoomDistance = minZoom
+end
+
+local function tilt(degrees)
+	local cam = workspace.CurrentCamera
+	if not cam then return end
+	local focus = cam.Focus.Position
+	local offset = cam.CFrame.Position - focus
+	local turned = CFrame.fromAxisAngle(cam.CFrame.RightVector, math.rad(degrees)) * offset
+	if math.abs(turned.Unit.Y) < 0.98 then
+		cam.CFrame = CFrame.lookAt(focus + turned, focus)
+	end
+end
+
+local busy = false
+for _, spec in ipairs({
+	{ "↑", 0, 0, function() tilt(-10) end },
+	{ "+", 25, 0, function() zoom(0.8) end },
+	{ "↓", 0, 25, function() tilt(10) end },
+	{ "−", 25, 25, function() zoom(1.25) end },
+	}) do
+	local button = text("TextButton", pad, {
+		Position = UDim2.fromOffset(spec[2], spec[3]), Size = UDim2.fromOffset(23, 23),
+		Text = spec[1], TextSize = 20, FontFace = BOLD, TextColor3 = Color3.fromRGB(40, 40, 40),
+		BackgroundColor3 = Color3.new(1, 1, 1), BackgroundTransparency = 0.1,
+	})
+	new("UICorner", button, { CornerRadius = UDim.new(1, 0) })
+	button.Activated:Connect(function()
+		if busy then return end
+		busy = true
+		spec[4]()
+		busy = false
+	end)
+end
+
+-- refresh; survives respawns
+task.spawn(function()
+	local ticks = 0
+	while hud.Parent do
+		local char = localPlayer.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		local ratio = hum and hum.MaxHealth > 0 and math.clamp(hum.Health / hum.MaxHealth, 0, 1) or 0
+		fill.Size = UDim2.fromScale(1, ratio)
+		refreshTools()
+		drawTools()
+		if ticks % 10 == 0 then drawBoard() end
+		ticks += 1
+		task.wait(0.1)
+	end
+end)
+
+-- {{ Mushy 2009 hip height (local character only) }}
+local baseHips = setmetatable({}, { __mode = "k" })
+local offset = 0
+
+RunService.Heartbeat:Connect(function(dt)
+	local char = localPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	if not hum or not root or hum.Health <= 0 then
+		offset = 0
+		return
+	end
+	baseHips[hum] = baseHips[hum] or hum.HipHeight
+
+	local hrpYVel = root.AssemblyLinearVelocity.Y
+	local hipheigh = math.clamp(0 - math.abs(hrpYVel / 35), -1.5, 0)
+
+	-- sink straight away, spring back slowly
+	if hipheigh < offset then
+		offset = hipheigh
+	else
+		offset += (hipheigh - offset) * (1 - math.exp(-HIP_RECOVERY * dt))
+	end
+	hum.HipHeight = baseHips[hum] + offset
+end)
+
+print("RetroDays loaded")
