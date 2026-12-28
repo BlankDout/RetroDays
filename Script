@@ -17,7 +17,14 @@ warn("RetroDays Launched in " .. (Testing and "Testing Mode" or "Executor Mode")
 
 -- {{ CONFIG }}
 local OLD_MATERIALS_ONLY = true -- flatten every material to plastic
-local SKY_FACES = { Bk="rbxassetid://17507971139", Dn="rbxassetid://17507972181", Ft="rbxassetid://17507973555", Lf="rbxassetid://17507974218", Rt="rbxassetid://17507974710", Up="rbxassetid://17507975231" }
+local SKY_FACES = {
+	Bk = "rbxassetid://17507971139",
+	Dn = "rbxassetid://17507972181",
+	Ft = "rbxassetid://17507973555",
+	Lf = "rbxassetid://17507974218",
+	Rt = "rbxassetid://17507974710",
+	Up = "rbxassetid://17507975231",
+}
 local FORCEFIELD_FADE = 0.5 -- seconds from one colour to the other
 local HIP_RECOVERY = 8 -- lower is mushier, math.huge uses the raw formula
 
@@ -1856,28 +1863,28 @@ UIS.InputBegan:Connect(function(input, processed)
 	if index then equip(index) end
 end)
 
--- player list (2009L style, compact name spacing, dynamic columns per leaderstat)
-local NAME_COL_WIDTH = 156
-local STAT_COL_WIDTH = 86
-local ROW_HEIGHT = 28
+-- player list (compact size & tighter vertical row spacing, dynamic columns per leaderstat)
+local NAME_COL_WIDTH = 132
+local STAT_COL_WIDTH = 72
+local ROW_HEIGHT = 22
 
 local board = panel({
 	AnchorPoint = Vector2.new(1, 0),
 	Position = UDim2.new(1, -10, 0, 10),
-	Size = UDim2.fromOffset(NAME_COL_WIDTH + 12, 0),
+	Size = UDim2.fromOffset(NAME_COL_WIDTH + 10, 0),
 	AutomaticSize = Enum.AutomaticSize.Y,
 	BackgroundColor3 = GREY,
 	BackgroundTransparency = 0.45,
 })
 new("UIListLayout", board, {
 	SortOrder = Enum.SortOrder.LayoutOrder,
-	Padding = UDim.new(0, 2),
+	Padding = UDim.new(0, 0),
 })
 new("UIPadding", board, {
-	PaddingLeft = UDim.new(0, 6),
-	PaddingRight = UDim.new(0, 6),
-	PaddingTop = UDim.new(0, 4),
-	PaddingBottom = UDim.new(0, 4),
+	PaddingLeft = UDim.new(0, 5),
+	PaddingRight = UDim.new(0, 5),
+	PaddingTop = UDim.new(0, 3),
+	PaddingBottom = UDim.new(0, 3),
 })
 
 local CHAT_NAME_COLORS = {
@@ -1933,7 +1940,7 @@ local function drawBoard()
 
 	local players = Players:GetPlayers()
 	local statColumns = collectStatColumns(players)
-	local totalWidth = NAME_COL_WIDTH + (#statColumns * STAT_COL_WIDTH) + 12
+	local totalWidth = NAME_COL_WIDTH + (#statColumns * STAT_COL_WIDTH) + 10
 	board.Size = UDim2.fromOffset(totalWidth, 0)
 
 	local function makeRow(orderIndex, playerLabel, playerColor, statValues, isHeader)
@@ -1947,7 +1954,7 @@ local function drawBoard()
 			Position = UDim2.fromOffset(0, 0),
 			Size = UDim2.fromOffset(NAME_COL_WIDTH, ROW_HEIGHT),
 			Text = playerLabel,
-			TextSize = isHeader and 20 or 19,
+			TextSize = isHeader and 17 or 16,
 			FontFace = isHeader and BOLD or FONT,
 			TextColor3 = playerColor,
 			TextXAlignment = Enum.TextXAlignment.Left,
@@ -1962,7 +1969,7 @@ local function drawBoard()
 				Position = UDim2.fromOffset(xPos, 0),
 				Size = UDim2.fromOffset(STAT_COL_WIDTH, ROW_HEIGHT),
 				Text = cellText,
-				TextSize = isHeader and 18 or 19,
+				TextSize = isHeader and 16 or 16,
 				FontFace = isHeader and BOLD or FONT,
 				TextColor3 = isHeader and Color3.fromRGB(235, 235, 235) or Color3.new(1, 1, 1),
 				TextXAlignment = Enum.TextXAlignment.Right,
